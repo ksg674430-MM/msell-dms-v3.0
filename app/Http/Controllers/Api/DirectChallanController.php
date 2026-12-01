@@ -878,6 +878,13 @@ class DirectChallanController extends Controller
             if (is_numeric($tail)) $next = ((int) $tail) + 1;
         }
 
+        $prefix = "BDN/{$dealerId}/{$year}/";
+        $cancelled = (int) DB::scalar(
+            "SELECT MAX(CAST(SUBSTRING(ch_no, ?) AS UNSIGNED)) FROM challan_order_cancel WHERE ch_dealer_id = ? AND ch_no LIKE ?",
+            [strlen($prefix) + 1, $dealerId, $prefix . '%']
+        );
+        $next = max($next, $cancelled + 1);
+
         return sprintf('BDN/%d/%s/%06d', $dealerId, $year, $next);
     }
 

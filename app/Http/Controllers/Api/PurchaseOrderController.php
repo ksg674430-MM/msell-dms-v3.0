@@ -426,7 +426,16 @@ class PurchaseOrderController extends Controller
             return response()->json(['status' => false, 'message' => 'Select a CSA linked to your account.'], 422);
         }
 
+        try {
         DB::transaction(function () use ($validated, $po, $details, $dealerId, $companyId, $personId, $csaId) {
+            if (!DB::selectOne(
+                "SELECT 1 FROM purchase_order po
+                  WHERE po.auto = ? AND (po.receive_date IS NULL OR po.receive_date LIKE '0000%') AND (" . self::BILLED . ")
+                  FOR UPDATE",
+                [(int) $po->auto]
+            )) {
+                throw new \RuntimeException('This invoice was cancelled or already received. Reload and try again.');
+            }
             $today = now()->format('Y-m-d');
 
             foreach ($validated['items'] as $row) {
@@ -471,6 +480,9 @@ class PurchaseOrderController extends Controller
                 [now()->format('Y-m-d H:i:s'), $validated['ch_date'], $validated['challan_no'], $csaId, (int) $po->auto]
             );
         });
+        } catch (\RuntimeException $e) {
+            return response()->json(['status' => false, 'message' => safe_error_message($e)], 409);
+        }
 
         return response()->json(['status' => true, 'message' => 'Stock received successfully.']);
     }

@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Schema;
 
 class InvoiceService
 {
-    public function reason(string $invoiceId, int $dealerId): ?string
+    public function reason(string $invoiceId, int $dealerId, bool $cancelling = false): ?string
     {
         $inv = DB::selectOne(
             "SELECT id, dispatch_status, payment_status, isclaim, ch_created_for_dealer_id
@@ -17,7 +17,7 @@ class InvoiceService
             [$invoiceId, $dealerId]
         );
         if (!$inv) return 'Invoice not found.';
-        if ((int) $inv->ch_created_for_dealer_id > 0) return 'Invoice billed against a distributor order cannot be changed here.';
+        if ((int) $inv->ch_created_for_dealer_id > 0 && !$cancelling) return 'Invoice billed against a distributor order cannot be edited or deleted. Cancel it instead.';
 
         if ((int) $inv->dispatch_status === 3) return 'Invoice already cancelled.';
         if ((int) $inv->dispatch_status === 1) return 'Invoice already dispatched.';
@@ -139,6 +139,31 @@ class InvoiceService
         }
 
         $this->refreshOrderStatus($orderId, $dealerId);
+    }
+
+    public function reopenDistributorOrder(string $invoiceId, int $distributorId): void
+    {
+        $orderId = (string) DB::scalar("SELECT order_id FROM challan_order_details WHERE ch_id = ? AND order_id <> '' LIMIT 1", [$invoiceId]);
+        $po = $orderId === '' ? null : DB::selectOne(
+            "SELECT auto, receive_date FROM purchase_order WHERE id = ? AND dealer_id = ? LIMIT 1 FOR UPDATE",
+            [$orderId, $distributorId]
+        );
+        if (!$po) throw new \RuntimeException('The distributor order for this invoice was not found.');
+        if (!empty($po->receive_date) && !str_starts_with((string) $po->receive_date, '0000')) {
+            throw new \RuntimeException('The distributor has already received this invoice, so it cannot be cancelled.');
+        }
+
+        DB::update("UPDATE purchase_order SET challan_no = '0', ch_date = NULL WHERE auto = ?", [(int) $po->auto]);
+        DB::delete("DELETE FROM purchase_order_details WHERE order_id = ?", [$orderId]);
+        DB::insert(
+            "INSERT INTO purchase_order_details (id, order_id, company_id, product_id, mrp, rate, quantity, scheme_qty, cases, pcs, pr_rate)
+             SELECT dd.order_id, dd.order_id, o.company_id, dd.product_id, dd.mrp, dd.rate, dd.quantity, dd.free_qty, 0, 0, 0
+               FROM demand_order_details dd
+               JOIN demand_order o ON o.order_id = dd.order_id
+              WHERE dd.order_id = ?",
+            [$orderId]
+        );
+        DB::update("UPDATE demand_order SET status = 0, challan_no = NULL, ch_date = NULL WHERE order_id = ?", [$orderId]);
     }
 
     public function reopenSalesOrders(array $lines, int $dealerId): void

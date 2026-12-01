@@ -1137,7 +1137,14 @@ class ChallanController extends Controller
             [strlen($prefix) + 1, $prefix . '%']
         );
 
-        $nextNum = ((int) ($last->n ?? 0)) + 1;
+        $cancelled = DB::selectOne(
+            "SELECT MAX(CAST(SUBSTRING(ch_no, ?) AS UNSIGNED)) AS n
+               FROM challan_order_cancel
+              WHERE ch_dealer_id = ? AND ch_no LIKE ?",
+            [strlen($prefix) + 1, $dealerId, $prefix . '%']
+        );
+
+        $nextNum = max((int) ($last->n ?? 0), (int) ($cancelled->n ?? 0)) + 1;
 
         return $prefix . str_pad((string) $nextNum, $width, '0', STR_PAD_LEFT);
     }

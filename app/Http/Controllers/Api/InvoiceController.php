@@ -55,7 +55,7 @@ class InvoiceController extends Controller
 
         $rows = DB::select(
             "SELECT co.auto, co.id, co.ch_no, co.ch_date, co.date_added,
-                    co.ch_retailer_id, co.ch_user_id, co.ch_dealer_id,
+                    co.ch_retailer_id, co.ch_user_id, co.ch_dealer_id, co.ch_created_for_dealer_id,
                     co.company_id, co.invoice_type, co.book_status,
                     co.discount_per, co.discount_amt, co.amount, co.amount_round,
                     co.remark, co.remark AS ch_remark,
@@ -111,6 +111,7 @@ class InvoiceController extends Controller
                 'amount'            => (float) $r->amount,
                 'items'             => $items,
                 'claim_exists'      => $claim !== null,
+                'billed_to_distributor' => (int) $r->ch_created_for_dealer_id > 0,
                 'claim_status'      => $claim->claim_status ?? 0,
                 'claim_id'          => $claim->id ?? null,
             ];
@@ -475,7 +476,7 @@ class InvoiceController extends Controller
         $dealerId = (int) $user->dealer_id;
 
         $invoice = DB::selectOne(
-            "SELECT id, ch_no, company_id, ch_dealer_id, dispatch_status,
+            "SELECT id, ch_no, company_id, ch_dealer_id, ch_created_for_dealer_id, dispatch_status,
                     payment_status, isclaim, crdr_status, remark
                FROM challan_order
               WHERE id = ? AND ch_dealer_id = ?
@@ -486,14 +487,16 @@ class InvoiceController extends Controller
         if (!$invoice) {
             return response()->json(['status' => false, 'message' => 'Invoice not found.'], 404);
         }
-        if ($lock = app(InvoiceService::class)->reason((string) $invoice->id, $dealerId)) {
+        if ($lock = app(InvoiceService::class)->reason((string) $invoice->id, $dealerId, true)) {
             return response()->json(['status' => false, 'message' => $lock], 409);
         }
+        $distributorId = (int) $invoice->ch_created_for_dealer_id;
 
         try {
-        DB::transaction(function () use ($id, $invoice, $user, $reason, $dealerId) {
+        DB::transaction(function () use ($id, $invoice, $user, $reason, $dealerId, $distributorId) {
 
-            $sfaLines = DB::select("SELECT order_id, product_id, qty FROM challan_order_details WHERE ch_id = ?", [$id]);
+            $sfaLines = $distributorId ? [] : DB::select("SELECT order_id, product_id, qty FROM challan_order_details WHERE ch_id = ?", [$id]);
+            if ($distributorId) app(InvoiceService::class)->reopenDistributorOrder((string) $id, $distributorId);
             app(InvoiceService::class)->reopenSalesOrders($sfaLines, $dealerId);
             app(StockService::class)->sync(
                 $dealerId,
