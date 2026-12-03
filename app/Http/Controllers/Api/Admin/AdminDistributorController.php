@@ -16,7 +16,10 @@ class AdminDistributorController extends Controller
 {
     use RequiresAdmin;
 
-    private const LEVELS = [1 => 'location_3', 2 => 'location_4', 3 => 'location_5', 4 => 'location_6', 5 => 'location_7'];
+    private const BANNER_DIR = 'baidyanath_images';
+    private const BANNER_TYPES = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'mp4'];
+
+    private const LEVELS =[1 => 'location_3', 2 => 'location_4', 3 => 'location_5', 4 => 'location_6', 5 => 'location_7'];
 
     public function options(Request $request): JsonResponse
     {
@@ -350,6 +353,53 @@ class AdminDistributorController extends Controller
         ]);
 
         return response()->json(['status' => true, 'message' => 'Message saved. Distributors will see it until ' . $request->input('show_until') . '.']);
+    }
+
+    public function bannerImages(Request $request): JsonResponse
+    {
+        if (!$ctx = $this->admin($request)) return $this->adminDenied();
+        if (!$ctx->erp) return $this->erpOnly();
+
+        $dir = public_path(self::BANNER_DIR);
+
+        if ($request->isMethod('get')) {
+            $files = collect(@scandir($dir) ?: [])
+                ->filter(fn ($f) => in_array(strtolower(pathinfo($f, PATHINFO_EXTENSION)), self::BANNER_TYPES, true))
+                ->sort(SORT_NATURAL | SORT_FLAG_CASE)
+                ->values()
+                ->map(fn ($f) => ['name' => $f, 'url' => url('/' . self::BANNER_DIR . '/' . rawurlencode($f)), 'video' => strtolower(pathinfo($f, PATHINFO_EXTENSION)) === 'mp4']);
+            return response()->json(['status' => true, 'rows' => $files]);
+        }
+
+        $v = Validator::make($request->all(), ['file' => ['required', 'file', 'mimes:' . implode(',', self::BANNER_TYPES), 'max:20480']]);
+        if ($v->fails()) return $this->invalid($v);
+
+        $file = $request->file('file');
+        $name = now('Asia/Kolkata')->format('YmdHis') . '_' . bin2hex(random_bytes(3)) . '.' . strtolower($file->getClientOriginalExtension());
+        $file->move($dir, $name);
+
+        $row = ['company_id' => $ctx->company_id, 'img' => $name, 'dealer_id' => '0', 'dealer_code' => '0', 'server_date_time' => now('Asia/Kolkata'), 'status' => 1];
+        DB::table('image_mast')->insert([$row + ['img_locn' => 'Order'], $row + ['img_locn' => 'Dashboard']]);
+
+        return response()->json(['status' => true, 'message' => 'Image uploaded. It now shows on Home, Dealer Dashboard and Quick Order.']);
+    }
+
+    public function deleteBannerImage(Request $request, string $name): JsonResponse
+    {
+        if (!$ctx = $this->admin($request)) return $this->adminDenied();
+        if (!$ctx->erp) return $this->erpOnly();
+
+        $path = public_path(self::BANNER_DIR . '/' . $name);
+        if ($name !== basename($name) || !in_array(strtolower(pathinfo($name, PATHINFO_EXTENSION)), self::BANNER_TYPES, true) || !is_file($path)) {
+            return response()->json(['status' => false, 'message' => 'Image not found.'], 404);
+        }
+
+        if (!@unlink($path)) {
+            return response()->json(['status' => false, 'message' => 'Could not delete the image file.'], 500);
+        }
+        DB::table('image_mast')->where('company_id', $ctx->company_id)->where('img', $name)->delete();
+
+        return response()->json(['status' => true, 'message' => 'Image deleted.']);
     }
 
     public function banner(Request $request): JsonResponse

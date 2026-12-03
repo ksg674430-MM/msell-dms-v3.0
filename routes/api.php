@@ -345,6 +345,8 @@ Route::get ('/sale-wise-invoice/outstanding', [SaleWiseInvoiceController::class,
     Route::post('/admin/distributors/{dealerId}/send-credentials', [AdminDistributorController::class, 'sendCredentials'])->where('dealerId', '[0-9]+');
     Route::match(['get', 'post'], '/admin/block-order-date', [AdminDistributorController::class, 'blockOrderDate']);
     Route::match(['get', 'post'], '/admin/dms-message',      [AdminDistributorController::class, 'message']);
+    Route::match(['get', 'post'], '/admin/banner-images',    [AdminDistributorController::class, 'bannerImages']);
+    Route::delete('/admin/banner-images/{name}',             [AdminDistributorController::class, 'deleteBannerImage']);
     Route::get ('/dms-message',                         [AdminDistributorController::class, 'banner']);
     Route::get ('/admin/items',                         [AdminProductMasterController::class, 'items']);
     Route::put ('/admin/items/{id}',                    [AdminProductMasterController::class, 'updateItem'])->whereNumber('id');
