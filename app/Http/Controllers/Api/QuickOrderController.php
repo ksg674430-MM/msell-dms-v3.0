@@ -1215,7 +1215,7 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
 
         $head = DB::table('ITEMTRAN_HEAD')
             ->where('VRNO', $vrno)->where('DIV_CODE', $div)->where('ACC_CODE', (string) $ctx['dealer_code'])
-            ->first(['VRNO', 'DIV_CODE', 'ACC_CODE', 'VRDATE', 'VRDATE_FILTER', 'LRNO', 'LRDATE', 'ORDER_VRNO', 'DO_VRNO', 'IRFIELD3', 'IRFIELD4']);
+            ->first(['VRNO', 'DIV_CODE', 'ACC_CODE', 'VRDATE', 'VRDATE_FILTER', 'LRNO', 'LRDATE', 'ORDER_VRNO', 'DO_VRNO', 'IRFIELD3', 'IRFIELD4', 'DRAMT']);
         if (!$head) {
             return response()->json(['status' => false, 'message' => 'Invoice not found.'], 404);
         }
@@ -1226,7 +1226,7 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
             ->orderBy('b.ITEM_CODE')->orderBy('b.id')
             ->get(['b.ITEM_CODE', 'm.ITEM_NAME', 'b.BATCHNO', 'b.MFG_DATE', 'm.SIZE_UM', 'm.NGPSIZE', 'm.HSN_CODE', 'b.MRP', 'b.RATE', 'b.QTYISSUED', 'b.QTYFREE',
                    'b.AFIELD2', 'b.AFIELD3', 'b.AFIELD4', 'b.AFIELD5', 'b.AFIELD6', 'b.VALISSUED', 'b.TI_RATE', 'b.GST_PERCENTAGE', 'b.CGST_PERCENTAGE', 'b.SGST_PERCENTAGE',
-                   'b.CGST_AMOUNT', 'b.SGST_AMOUNT', 'b.IGST_AMOUNT'])
+                   'b.CGST_AMOUNT', 'b.SGST_AMOUNT', 'b.IGST_AMOUNT', 'b.AFIELD1', 'b.GST_AMT', 'b.DRAMT'])
             ->map(function ($r) {
                 $sold = (float) $r->QTYISSUED - (float) $r->QTYFREE;
                 return [
@@ -1254,6 +1254,9 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
                     'cgst' => (float) $r->CGST_AMOUNT,
                     'sgst' => (float) $r->SGST_AMOUNT,
                     'igst' => (float) $r->IGST_AMOUNT,
+                    'gross' => (float) $r->AFIELD1,
+                    'gst' => (float) $r->GST_AMT,
+                    'net' => (float) $r->DRAMT,
                 ];
             });
 
@@ -1261,6 +1264,9 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
         $fyEnd = (int) date('y', $date) + ((int) date('n', $date) >= 4 ? 1 : 0);
         $parts = explode('Y-', (string) $head->VRNO, 2);
         $party = DB::table('ACC_MAST')->where('ACC_CODE', $head->ACC_CODE)->first(['ACC_CODE', 'ACC_NAME', 'STNO', 'ADD1', 'ADD2', 'CITY_CODE', 'DISTRICT_CODE', 'STATE_CODE']);
+        $divRow = DB::table('div_mast')->where('DIV_CODE', $div)->first();
+        $license = DB::table('ACC_MAST')->where('DIV_CODE', $div)->where('DEPOT_FLAG', '1')->value('DRUG_LICENO');
+        $strip = fn ($v, string $label) => trim((string) preg_replace('/^\s*(' . $label . ')\s*:?\s*/i', '', (string) $v));
 
         return [
             'invoice_no' => count($parts) === 2 ? sprintf('%s-%02dY-%s', $parts[0], $fyEnd % 100, $parts[1]) : $head->VRNO,
@@ -1272,8 +1278,49 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
             'marka_no' => $head->IRFIELD4,
             'cartons' => $head->IRFIELD3,
             'party' => $party,
+            'total' => (float) $head->DRAMT,
+            'seller' => [
+                'name' => $divRow ? (string) DB::table('entity_mast')->where('ENTITY_CODE', $divRow->ENTITY_CODE)->value('ENTITY_NAME') : '',
+                'gstin' => $divRow ? $strip($divRow->STNO, 'GST\s*No|GSTIN') : '',
+                'lines' => $divRow ? array_values(array_filter([
+                    trim(implode(' ', array_filter([$divRow->ADD1, $divRow->ADD2, $divRow->ADD3]))),
+                    'CITY: ' . $divRow->CITY . ', DISTRICT: ' . $divRow->DISTRICT,
+                    'State: ' . $divRow->STATE_CODE . ' PIN: ' . $divRow->PIN,
+                    $divRow->STNO ? 'GSTIN: ' . $strip($divRow->STNO, 'GST\s*No|GSTIN') : null,
+                    $divRow->PANNO ? 'PAN Number: ' . $strip($divRow->PANNO, 'PAN\s*Number|PAN\s*No|PAN') : null,
+                    $divRow->PHONE ? 'Phone No.: ' . $divRow->PHONE : null,
+                    $divRow->EMAIL ? 'Email: ' . $divRow->EMAIL : null,
+                    $license ? 'Ayurvedic Drug Mfg. License No. ' . $license : null,
+                ])) : [],
+            ],
             'items' => $items->all(),
         ];
+    }
+
+    public function taxInvoiceCsv(Request $request)
+    {
+        $data = $this->taxInvoiceData($request);
+        if ($data instanceof \Illuminate\Http\JsonResponse) return $data;
+
+        $p = $data['party'];
+        $rows = [
+            [$data['seller']['name'], 'GSTIN:' . $data['seller']['gstin'], 'Invoice Date', $data['invoice_date'], 'Invoice For', $p->ACC_NAME ?? '', $p->STNO ?? '', 'Total Amount', $data['total']],
+            ['INVOICENO', 'VRDATE', 'ACC_CODE', 'DEPOT_CODE', 'ITEM_CODE', 'PROD_NAME', 'ITEM_SIZE', 'HSN_CODE', 'BATCHNO', 'ORDERNO', 'ORDERDATE', 'MFG_DATE', 'QTYISSUED', 'FREEQTY', 'MRP', 'RATE', 'Gross Amount', 'Trade Percentage (%)', 'Trade Discount', 'Scheme Discount', 'Special Discount', 'Cash Discount', 'ATD', 'Taxable Amount', 'GST Percentage (%)', 'GST', 'CGST Percentage (%)', 'CGST/IGST', 'SGST Percentage (%)', 'SGST', 'Net Amount'],
+        ];
+        foreach ($data['items'] as $i) {
+            $rows[] = [$data['vrno'], $data['invoice_date'], $p->ACC_CODE ?? '', $p->ACC_CODE ?? '', $i['item_code'], $i['item_name'], str_replace(' ', '', $i['size']), $i['hsn_code'], $i['batch_no'], $data['order_no'], '', $i['mfg_date'],
+                $i['sold'], $i['free'], $i['mrp'], $i['rate'], $i['gross'], $i['trade_rate'], $i['trade_disc'], $i['scheme_disc'], $i['special_disc'], $i['cash_disc'], $i['addl_trade_disc'],
+                $i['taxable'], $i['gst_percent'], $i['gst'], $i['cgst_percent'], $i['cgst'], $i['sgst_percent'], $i['sgst'], $i['net']];
+        }
+
+        $out = fopen('php://temp', 'r+');
+        foreach ($rows as $row) fputcsv($out, $row);
+        rewind($out);
+        $csv = stream_get_contents($out);
+        fclose($out);
+
+        $name = preg_replace('/[^A-Za-z0-9_-]+/', '-', $data['invoice_no']) . '.csv';
+        return response($csv, 200, ['Content-Type' => 'text/csv', 'Content-Disposition' => 'attachment; filename="' . $name . '"']);
     }
 
     public function invoiceDetails(Request $request)

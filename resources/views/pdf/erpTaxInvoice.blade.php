@@ -34,17 +34,10 @@
     <tr><th colspan="3" class="title">TAX INVOICE</th></tr>
     <tr>
         <td style="width:30%">
-            <p class="b">Shree Baidyanath Ayurved Bhawan Pvt. Ltd.</p>
-            <p>172, GUSAIN PURA, JHANSI</p>
-            <p>CITY: JHANSI, DISTRICT: JHANSI</p>
-            <p>State: UTTAR PRADESH (Code-09) PIN: 284002</p>
-            <p>GSTIN: 09AAECS5408D1ZI</p>
-            <p>PAN Number: AAECS5408D</p>
-            <p>Phone No.: (0510)-2333871,72,73</p>
-            <p>Email: contact@baidyanath.co.in</p>
-            <p>Ayurvedic Drug Mfg. License No. A-1800/89</p>
-            <p>REGISTERED OFFICE : 1, GUPTA LANE, KOLKATA 700 006</p>
-            <p>CIN: U24233WB1947PTC015374</p>
+            <p class="b">{{ $inv['seller']['name'] }}</p>
+            @foreach($inv['seller']['lines'] as $line)
+                <p>{{ $line }}</p>
+            @endforeach
         </td>
         <td style="width:35%; padding:0">
             <table>
@@ -155,7 +148,7 @@
         </td>
         <td style="width:2%; border:none"></td>
         <td style="border:1px solid #000; text-align:right; padding:4px">
-            <p class="b">For Shree Baidyanath Ayurved Bhawan Pvt. Ltd.</p>
+            <p class="b">For {{ $inv['seller']['name'] }}</p>
             <br><br><br>
             <p>Authorised Signatory</p>
         </td>
