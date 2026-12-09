@@ -344,13 +344,14 @@ class AdminDistributorController extends Controller
         ], ['show_until.after_or_equal' => 'The show-until date cannot be in the past.']);
         if ($v->fails()) return $this->invalid($v);
 
-        DB::table('message_dms_setting')->insert([
-            'company_id' => $ctx->company_id,
+        $row = [
             'message'    => trim($request->input('message')),
             'block_date' => $request->input('show_until'),
             'color'      => $request->input('color') ?: '#dc2626',
-            'created_at' => now(),
-        ]);
+        ];
+        if (Schema::hasColumn('message_dms_setting', 'company_id')) $row['company_id'] = $ctx->company_id;
+        if (Schema::hasColumn('message_dms_setting', 'created_at')) $row['created_at'] = now();
+        DB::table('message_dms_setting')->insert($row);
 
         return response()->json(['status' => true, 'message' => 'Message saved. Distributors will see it until ' . $request->input('show_until') . '.']);
     }
@@ -410,9 +411,13 @@ class AdminDistributorController extends Controller
     private function activeMessage(int $companyId): ?object
     {
         if (!Schema::hasTable('message_dms_setting')) return null;
+        $today = now('Asia/Kolkata')->toDateString();
+        if (!Schema::hasColumn('message_dms_setting', 'company_id')) {
+            return DB::selectOne("SELECT message, block_date AS show_until, color FROM message_dms_setting WHERE block_date >= ? ORDER BY id DESC LIMIT 1", [$today]);
+        }
         return DB::selectOne(
             "SELECT message, block_date AS show_until, color FROM message_dms_setting WHERE company_id = ? AND block_date >= ? ORDER BY id DESC LIMIT 1",
-            [$companyId, now('Asia/Kolkata')->toDateString()]
+            [$companyId, $today]
         );
     }
 

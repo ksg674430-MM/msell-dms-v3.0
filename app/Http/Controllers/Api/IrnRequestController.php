@@ -9,6 +9,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Validator;
 
@@ -54,7 +55,9 @@ class IrnRequestController extends Controller
         );
 
         $to = trim((string) config('services.irn_request.to'));
+        $ctx = ['dealer_id' => $dealerId, 'dealer_code' => $dealer->dealer_code];
         if ($to === '') {
+            Log::warning('IRN request saved, mail not sent: IRN_REQUEST_MAIL_TO is empty', $ctx);
             return response()->json(['status' => true, 'message' => 'Request saved. The approval mail is not configured yet, so the admin will see it in the admin panel.']);
         }
 
@@ -91,10 +94,11 @@ class IrnRequestController extends Controller
                 if ($cc) $m->cc($cc);
             });
         } catch (\Throwable $e) {
-            report($e);
+            Log::error('IRN request mail failed: ' . $e->getMessage(), $ctx + ['to' => $to, 'cc' => $cc, 'exception' => $e]);
             return response()->json(['status' => true, 'message' => 'Request saved, but the mail could not be sent. The admin will still see it in the admin panel.']);
         }
 
+        Log::info('IRN request mail sent', $ctx + ['to' => $to, 'cc' => $cc]);
         return response()->json(['status' => true, 'message' => 'Your request to generate IRN has been sent for approval.']);
     }
 
