@@ -17,14 +17,14 @@ class AdminOrderLifeCycleController extends Controller
 
     public function index(Request $request): JsonResponse
     {
-        if (!$ctx = $this->admin($request)) return $this->adminDenied();
-        if (!$ctx->erp) return $this->erpOnly();
+        [$ctx, $own] = $this->viewer($request);
+        if (!$ctx) return $this->erpOnly();
 
         $from = $this->date($request->query('from_date')) ?? Carbon::today('Asia/Kolkata')->subDays(6);
         $to = $this->date($request->query('to_date')) ?? Carbon::today('Asia/Kolkata');
         if ($to->lt($from)) return response()->json(['status' => false, 'message' => 'From Date cannot be after To Date.'], 422);
         if ($from->diffInDays($to) > 92) return response()->json(['status' => false, 'message' => 'Choose a date range of up to 3 months.'], 422);
-        $codes = array_values(array_unique(array_filter(array_map(fn ($v) => trim((string) $v), (array) $request->query('dealer_codes', [])), fn ($v) => $v !== '')));
+        $codes = $own !== null ? [$own] : array_values(array_unique(array_filter(array_map(fn ($v) => trim((string) $v), (array) $request->query('dealer_codes', [])), fn ($v) => $v !== '')));
 
         $bind = [$from->toDateString(), $to->toDateString()];
         $codeSql = '';
@@ -100,8 +100,8 @@ class AdminOrderLifeCycleController extends Controller
 
     public function items(Request $request): JsonResponse
     {
-        if (!$ctx = $this->admin($request)) return $this->adminDenied();
-        if (!$ctx->erp) return $this->erpOnly();
+        [$ctx, $own] = $this->viewer($request);
+        if (!$ctx) return $this->erpOnly();
 
         $orderNo = trim((string) $request->query('order_no', ''));
         $slNo = trim((string) $request->query('sl_no', ''));
@@ -113,10 +113,10 @@ class AdminOrderLifeCycleController extends Controller
                     MIN(b.REBOOK_VRNO) AS rebook_no, MIN(b.QTYCANCELLED_FLAG) AS flag
                FROM ORDER_HEAD h
                JOIN ORDER_BODY b ON b.VRNO = h.VRNO AND b.DIV_CODE = h.DIV_CODE
-              WHERE h.VRDATE_FILTER = ? AND b.VRNO = ? AND b.DO_VRNO = ?
+              WHERE h.VRDATE_FILTER = ? AND b.VRNO = ? AND b.DO_VRNO = ?" . ($own !== null ? ' AND h.ACC_CODE = ?' : '') . "
               GROUP BY b.ITEM_CODE
              HAVING SUM(b.QTYCANCELLED) <> 0",
-            [$date->toDateString(), $orderNo, $slNo]
+            array_merge([$date->toDateString(), $orderNo, $slNo], $own !== null ? [$own] : [])
         );
         $names = $lines ? DB::table('ITEM_MAST')->whereIn('ITEM_CODE', array_map(fn ($l) => $l->item_code, $lines))->pluck('ITEM_NAME', 'ITEM_CODE') : collect();
 
@@ -131,6 +131,19 @@ class AdminOrderLifeCycleController extends Controller
                 'rebook_no' => $l->rebook_no ?: '-',
             ], $lines),
         ]);
+    }
+
+    private function viewer(Request $request): array
+    {
+        if ($ctx = $this->admin($request)) {
+            return [$ctx->erp ? $ctx : null, null];
+        }
+        $user = $request->user();
+        if ((int) $user->company_id !== self::ERP_COMPANY) {
+            return [null, null];
+        }
+        $code = trim((string) DB::table('dealer')->where('id', (int) $user->dealer_id)->value('dealer_code'));
+        return $code === '' ? [null, null] : [(object) ['company_id' => self::ERP_COMPANY, 'erp' => true], $code];
     }
 
     private function date($value): ?Carbon

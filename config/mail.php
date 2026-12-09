@@ -37,6 +37,16 @@ return [
 
     'mailers' => [
 
+        'noreply' => [
+            'transport' => 'smtp',
+            'host' => env('NOREPLY_MAIL_HOST', 'smtp.mailhostbox.com'),
+            'port' => env('NOREPLY_MAIL_PORT', 587),
+            'scheme' => env('NOREPLY_MAIL_SCHEME'),
+            'username' => env('NOREPLY_MAIL_USERNAME', 'noreply@manacleindia.com'),
+            'password' => env('NOREPLY_MAIL_PASSWORD'),
+            'timeout' => 10,
+        ],
+
         'smtp' => [
             'transport' => 'smtp',
             'scheme' => env('MAIL_SCHEME'),

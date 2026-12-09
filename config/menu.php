@@ -37,6 +37,7 @@ return [
     ['slug' => 'admin_orders',   'label' => 'Order Details',     'icon' => 'fa-user', 'route' => '/admin/orders',   'roles' => ['Super Admin'], 'admin' => true],
     ['slug' => 'admin_payments', 'label' => 'D Payment details', 'icon' => 'fa-user', 'route' => '/admin/payments', 'roles' => ['Super Admin'], 'admin' => true],
     ['slug' => 'admin_order_life_cycle', 'label' => 'Order Life Cycle Report', 'icon' => 'fa-user', 'route' => '/admin/order-life-cycle', 'roles' => ['Super Admin'], 'companies' => [405], 'admin' => true],
+    ['slug' => 'admin_irn_requests', 'label' => 'IRN Requests', 'icon' => 'fa-user', 'route' => '/admin/irn-requests', 'roles' => ['Super Admin'], 'companies' => [405], 'admin' => true],
     [
         'slug' => 'admin_reports', 'label' => 'Reports', 'icon' => 'fa-file', 'roles' => ['Super Admin'], 'companies' => [405], 'admin' => true,
         'children' => [

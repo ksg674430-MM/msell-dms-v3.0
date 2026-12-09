@@ -21,6 +21,7 @@ use App\Http\Controllers\Api\StockImportController;
 use App\Http\Controllers\Api\DgrClaimController;
 use App\Http\Controllers\Api\InvoiceController;
 use App\Http\Controllers\Api\IrnController;
+use App\Http\Controllers\Api\IrnRequestController;
 
 
 use App\Http\Controllers\Api\PurchaseOrderController;
@@ -364,10 +365,14 @@ Route::get ('/sale-wise-invoice/outstanding', [SaleWiseInvoiceController::class,
     Route::post('/admin/payments',                      [AdminPaymentController::class, 'adminStore']);
     Route::get ('/admin/order-life-cycle',              [AdminOrderLifeCycleController::class, 'index']);
     Route::get ('/admin/order-life-cycle/items',        [AdminOrderLifeCycleController::class, 'items']);
+    Route::get ('/orders/life-cycle',                   [AdminOrderLifeCycleController::class, 'index']);
+    Route::get ('/orders/life-cycle/items',             [AdminOrderLifeCycleController::class, 'items']);
     Route::get ('/admin/sale-statement/territories',    [AdminSaleStatementController::class, 'territories']);
     Route::get ('/admin/sale-statement/{type}',         [AdminSaleStatementController::class, 'report'])->whereIn('type', ['mainline', 'ethical']);
     Route::get ('/admin/quarterly/options',             [AdminQuarterlyController::class, 'options']);
     Route::get ('/admin/quarterly',                     [AdminQuarterlyController::class, 'report']);
+    Route::get ('/admin/irn-requests',                  [IrnRequestController::class, 'adminIndex']);
+    Route::post('/admin/irn-requests/{id}/{action}',    [IrnRequestController::class, 'adminDecide'])->whereNumber('id')->whereIn('action', ['approve', 'reject']);
 
     // ========================================================
     // INVOICE (rich list)  → MENU: Invoice → Invoice Details
@@ -386,6 +391,9 @@ Route::get ('/sale-wise-invoice/outstanding', [SaleWiseInvoiceController::class,
     // E-INVOICE (IRN)  → MENU: Invoice → Generate IRN
     // ========================================================
     // Route::post('/invoices/{challanId}/irn', [IrnController::class, 'generate']);   // GST portal IRN
+    Route::get ('/irn-request',       [IrnRequestController::class, 'status']);
+    Route::post('/irn-request',       [IrnRequestController::class, 'raise']);
+    Route::post('/invoices/{id}/irn', [IrnRequestController::class, 'generate']);
 
     // ========================================================
     // DGR CLAIM  → MENU: Claims → DGR Claim

@@ -1123,14 +1123,16 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
             "date_format(h.VRDATE_FILTER, '%Y-%m-%d') between ? and ?",
             [$from_date, $to_date]
         )
-        ->groupBy('h.VRNO', 'h.DIV_CODE', 'h.VRDATE_FILTER', 'h.DRAMT')
+        ->groupBy('h.VRNO', 'h.DIV_CODE', 'h.ENTITY_CODE', 'h.VRDATE_FILTER', 'h.DRAMT')
         ->orderBy('h.VRDATE_FILTER', 'DESC')
         ->orderBy('h.VRNO', 'ASC')
         ->select([
             DB::raw('h.VRNO          as invoice_no_p'),
             DB::raw('h.DIV_CODE      as div_code'),
+            DB::raw('h.ENTITY_CODE   as entity_code'),
             DB::raw('h.VRDATE_FILTER as sale_date'),
             DB::raw('h.DRAMT         as dramt'),
+            DB::raw('ROUND(SUM(COALESCE(b.CGST_AMOUNT, 0) + COALESCE(b.SGST_AMOUNT, 0) + COALESCE(b.IGST_AMOUNT, 0)), 2) as gst_amt'),
             DB::raw('NULL            as order_ids'),
             DB::raw('NULL            as remarks'),
             DB::raw('NULL            as pdf'),
@@ -2594,7 +2596,6 @@ private function itemProdCode(string $itemCode): array
      * ============================================================ */
     $asvTargetData = DB::table('DEALER_TARGET_MAST')
         ->where('PROD_CATG', 'ASV')
-        ->where('MKTG_CATG', 'ASV')
         ->where('FROM_DATE_FILTER', $from_sale_date)
         ->where('TO_DATE_FILTER',   $to_sale_date)
         ->whereIn('ACC_CODE', $dealer_codes)

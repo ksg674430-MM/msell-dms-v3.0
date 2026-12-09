@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Services\StockService;
+
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -903,78 +905,18 @@ class DirectChallanController extends Controller
         throw new \RuntimeException('Could not allocate unique challan id.');
     }
 
-    /**
-     * Reduce stock.remaining / stock.qty per batch row, FIFO on mfg.
-     * Transaction-safe: throws on insufficient stock.
-     */
     private function decrementStock(
         int $dealerId, int $productId, float $mrp,
-        string $batchNo, string $mfgDate, float $qty
+        string $batchNo, ?string $mfgDate, float $qty
     ): void {
-        if ($qty <= 0) return;
-
-        $rows = DB::select(
-            "SELECT id, remaining FROM stock
-              WHERE product_id = ?
-                AND dealer_id  = ?
-                AND mrp        = ?
-                AND batch_no   = ?
-                AND mfg        = ?
-              ORDER BY mfg ASC
-              FOR UPDATE",
-            [$productId, $dealerId, $mrp, $batchNo, $mfgDate]
-        );
-
-        $need = $qty;
-        foreach ($rows as $row) {
-            if ($need <= 0) break;
-            $take = min($need, (float) $row->remaining);
-            if ($take <= 0) continue;
-            DB::update(
-                "UPDATE stock
-                    SET remaining = remaining - ?,
-                        qty       = qty       - ?
-                  WHERE id = ?",
-                [$take, $take, $row->id]
-            );
-            $need -= $take;
-        }
-
-        if ($need > 0) {
-            throw new \RuntimeException(
-                "Insufficient stock for product {$productId} batch {$batchNo}."
-            );
-        }
+        app(StockService::class)->take($dealerId, $productId, $batchNo, (string) $mfgDate, $mrp, $qty);
     }
 
-    /** Restore stock (opposite of decrementStock, used by update/cancel). */
     private function restoreStock(
         int $dealerId, int $productId, float $mrp,
-        string $batchNo, string $mfgDate, float $qty
+        string $batchNo, ?string $mfgDate, float $qty
     ): void {
-        if ($qty <= 0) return;
-
-        $affected = DB::update(
-            "UPDATE stock
-                SET remaining = remaining + ?,
-                    qty       = qty       + ?
-              WHERE product_id = ?
-                AND dealer_id  = ?
-                AND mrp        = ?
-                AND batch_no   = ?
-                AND mfg        = ?",
-            [$qty, $qty, $productId, $dealerId, $mrp, $batchNo, $mfgDate]
-        );
-
-        if ($affected === 0) {
-            // Row no longer exists (edge case) — re-create a stock row.
-            DB::insert(
-                "INSERT INTO stock
-                    (product_id, dealer_id, mrp, batch_no, mfg, qty, remaining)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [$productId, $dealerId, $mrp, $batchNo, $mfgDate, $qty, $qty]
-            );
-        }
+        app(StockService::class)->give($dealerId, $productId, $batchNo, (string) $mfgDate, $mrp, $qty);
     }
 
     /** Accepts d/m/Y, d-m-Y, Y-m-d, d/M/Y. */

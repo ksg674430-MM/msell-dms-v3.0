@@ -46,6 +46,16 @@ return [
 ],
 
 
+    'adaequare' => [
+        'base_url'   => env('ADAEQUARE_BASE_URL', 'https://gsp.adaequare.com'),
+        'app_id'     => env('ADAEQUARE_GSP_APP_ID'),
+        'app_secret' => env('ADAEQUARE_GSP_APP_SECRET'),
+    ],
+
+    'irn_request' => [
+        'to' => env('IRN_REQUEST_MAIL_TO'),
+    ],
+
     'erp405' => [
         'token'       => env('ERP_405_TOKEN', ''),
         'allowed_ips' => env('ERP_405_ALLOWED_IPS', ''),

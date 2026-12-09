@@ -9,6 +9,7 @@ use App\Services\InvoiceService;
 use App\Services\StockService;
 use App\Support\GstState;
 use Illuminate\Support\Facades\DB;
+use SimpleSoftwareIO\QrCode\Facades\QrCode;
 
 class InvoiceController extends Controller
 {
@@ -80,6 +81,7 @@ class InvoiceController extends Controller
         $invoiceIds = array_map(fn($r) => (string) $r->id, $rows);
         $itemsMap   = $this->loadItems($invoiceIds, $stateId, $division);
         $claimMap   = $this->loadClaimStatus($invoiceIds, $dealerId, $companyId);
+        $irnMap     = $invoiceIds ? DB::table('einvoice_api_logs')->whereIn('challan_id', $invoiceIds)->where('status', 1)->pluck('irn', 'challan_id') : collect();
 
         $out = [];
         foreach ($rows as $r) {
@@ -114,10 +116,22 @@ class InvoiceController extends Controller
                 'billed_to_distributor' => (int) $r->ch_created_for_dealer_id > 0,
                 'claim_status'      => $claim->claim_status ?? 0,
                 'claim_id'          => $claim->id ?? null,
+                'irn'               => $irnMap[$r->id] ?? null,
             ];
         }
 
         return response()->json(['status' => true, 'rows' => $out]);
+    }
+
+    public static function expiry(?string $shelfLife, ?string $mfg): ?string
+    {
+        if ($shelfLife === null) return null;
+        if (stripos($shelfLife, 'no expiry') !== false) return 'No Expiry';
+        if (!preg_match('/(\d+)\s*(year|month)/i', $shelfLife, $m)) return null;
+        $ts = $mfg ? strtotime($mfg) : false;
+        if (!$ts || $ts < strtotime('1971-01-01')) return $m[1] . ' ' . ucfirst(strtolower($m[2])) . ((int) $m[1] > 1 ? 's' : '');
+        $months = (int) $m[1] * (strtolower($m[2]) === 'year' ? 12 : 1);
+        return date('M-Y', strtotime(date('Y-m-01', $ts) . ' +' . ($months - 1) . ' months'));
     }
 
     public function show(Request $request, string $id): JsonResponse
@@ -183,6 +197,13 @@ class InvoiceController extends Controller
             [$id]
         );
 
+        if ($companyId === 405 && $items) {
+            $shelfLife = DB::table('item_mast_expiry')->whereIn('ITEM CODE', array_values(array_unique(array_map(fn ($i) => (string) $i->itemcode, $items))))->pluck('EXPIRY YEARS', 'ITEM CODE');
+            foreach ($items as $it) {
+                $it->expiry = self::expiry($shelfLife[(string) $it->itemcode] ?? null, $it->mfg_date);
+            }
+        }
+
         // Drug licence — latest registration row for this dealer_code
 
         // po_no — company 213 only
@@ -216,7 +237,7 @@ class InvoiceController extends Controller
         );
 
         $irnLog = DB::selectOne(
-            "SELECT irn, ackno, ackdate, qr_path, status
+            "SELECT irn, ackno, ackdate, qr_text
                FROM einvoice_api_logs
               WHERE challan_id = ? AND status = 1
               ORDER BY id DESC LIMIT 1",
@@ -228,7 +249,12 @@ class InvoiceController extends Controller
             'header' => $header,
             'items'  => $items,
             'claim'  => $claim,
-            'irn'    => $irnLog,
+            'irn'    => $irnLog ? [
+                'irn' => $irnLog->irn,
+                'ackno' => $irnLog->ackno,
+                'ackdate' => $irnLog->ackdate,
+                'qr' => $irnLog->qr_text ? 'data:image/svg+xml;base64,' . base64_encode((string) QrCode::format('svg')->size(160)->margin(0)->generate($irnLog->qr_text)) : null,
+            ] : null,
             'lock'   => app(InvoiceService::class)->reason((string) $header->id, $dealerId),
 
             'st'     => $st,
