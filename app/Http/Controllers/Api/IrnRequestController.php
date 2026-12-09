@@ -61,12 +61,20 @@ class IrnRequestController extends Controller
             return response()->json(['status' => true, 'message' => 'Request saved. The approval mail is not configured yet, so the admin will see it in the admin panel.']);
         }
 
-        $cc = collect([$dealer->email])
-            ->merge(DB::table('dealer_location_rate_list as dl')->join('person as p', 'p.id', '=', 'dl.user_id')
+        $emails = fn ($list) => collect($list)
+            ->flatMap(fn ($e) => preg_split('/[\s,;]+/', strtolower(trim((string) $e))))
+            ->filter(fn ($e) => filter_var($e, FILTER_VALIDATE_EMAIL));
+
+        $own = $emails(collect([$dealer->email])->merge(DB::table('dealer_person_login')->where('dealer_id', $dealerId)->pluck('email')));
+        if ($own->isEmpty()) {
+            Log::warning('IRN request: distributor has no valid email to CC', $ctx + ['dealer_email' => $dealer->email]);
+        }
+
+        $cc = $own
+            ->merge($emails(DB::table('dealer_location_rate_list as dl')->join('person as p', 'p.id', '=', 'dl.user_id')
                 ->where('dl.dealer_id', $dealerId)->where('dl.company_id', self::ERP_COMPANY)->where('p.status', 1)
-                ->distinct()->pluck('p.email'))
-            ->map(fn ($e) => strtolower(trim((string) $e)))
-            ->filter(fn ($e) => filter_var($e, FILTER_VALIDATE_EMAIL) && $e !== strtolower($to))
+                ->distinct()->pluck('p.email')))
+            ->reject(fn ($e) => $e === strtolower($to))
             ->unique()->values()->all();
 
         $body = implode("\n", [
