@@ -705,13 +705,12 @@ class OpeningStockController extends Controller
 
         $rows = DB::select(
             "SELECT cp.id,
-                    CONCAT_WS(' ', cp.name, '[', oc.cp_short_name, ']') AS name
+                    CONCAT_WS(' ', cp.name, '[', COALESCE(oc.cp_short_name, cp.itemcode), ']') AS name
                FROM catalog_product cp
-               INNER JOIN catalog_3     c3 ON c3.id = cp.catalog_id
-               INNER JOIN other_company oc ON oc.id = cp.company_id
-              WHERE cp.company_id >= 1
-              GROUP BY cp.id, cp.name, oc.cp_short_name
-              ORDER BY cp.name ASC"
+               LEFT JOIN other_company oc ON oc.id = cp.company_id
+              WHERE cp.company_id = ?
+              ORDER BY cp.name ASC",
+            [$companyId]
         );
 
         $rates = RateList::forDealer((int) $user->dealer_id, $companyId)
