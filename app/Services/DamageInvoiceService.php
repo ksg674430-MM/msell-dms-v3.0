@@ -260,6 +260,12 @@ class DamageInvoiceService
         if (!empty($filters['ch_no'])) {
             $q->where('damage_order.ch_no', 'like', '%' . $filters['ch_no'] . '%');
         }
+        if (!empty($filters['in_cart'])) {
+            $q->where('damage_order.replace_return_id', 1)
+                ->whereNotExists(fn ($s) => $s->select(DB::raw(1))->from('dms_retailer_claim as rc')
+                    ->where('rc.dealer_id', (int) $user->dealer_id)
+                    ->whereColumn('rc.return_ch_no', 'damage_order.id'));
+        }
 
         $rows = $q->orderByDesc('damage_order.auto')
             ->paginate(min(1000, max(1, (int) ($filters['per_page'] ?? 25))));
@@ -277,9 +283,25 @@ class DamageInvoiceService
             ->get(['dod.ch_id', 'dod.product_id', 'cp.name', 'dod.product_rate', 'dod.qty', 'dod.free_qty', 'dod.vat_amt', 'dod.taxable_amt'])
             ->groupBy(fn ($r) => (string) $r->ch_id);
 
+        $replaceIds = $orders->filter(fn ($r) => (int) $r->replace_return_id === 1)->pluck('id')->map(fn ($v) => (string) $v)->all();
+        $claims     = $replaceIds
+            ? DB::table('dms_retailer_claim')->where('dealer_id', (int) $user->dealer_id)->whereIn('return_ch_no', $replaceIds)
+                ->get(['order_id', 'return_ch_no', 'claim_status'])->keyBy(fn ($c) => (string) $c->return_ch_no)
+            : collect();
+        $levels = $claims->isEmpty() ? [] : DB::table('dms_retailer_claim_level_approval')
+            ->whereIn('order_id', $claims->pluck('order_id')->map(fn ($v) => (string) $v)->all())
+            ->groupBy('order_id')->selectRaw('order_id, MAX(level_sequence) as lvl')->pluck('lvl', 'order_id')->all();
+
         foreach ($orders as $r) {
-            $r->retailer_name = $retailers[(string) $r->ch_retailer_id] ?? null;
-            $r->items         = $items[(string) $r->id] ?? [];
+            $r->retailer_name   = $retailers[(string) $r->ch_retailer_id] ?? null;
+            $r->items           = $items[(string) $r->id] ?? [];
+            $claim              = $claims[(string) $r->id] ?? null;
+            $r->approval_status = match (true) {
+                (int) $r->replace_return_id !== 1 => '',
+                !$claim                           => 'In Cart',
+                (int) $claim->claim_status !== 1  => 'Awaiting Fulfilment',
+                default                           => ['Pending at ASM', 'Pending at RSM', 'Pending at Admin', 'Approved'][min(3, max(0, (int) ($levels[(string) $claim->order_id] ?? 0)))],
+            };
         }
 
         return $rows->toArray();

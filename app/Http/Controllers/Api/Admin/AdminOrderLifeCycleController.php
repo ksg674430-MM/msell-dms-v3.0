@@ -49,9 +49,10 @@ class AdminOrderLifeCycleController extends Controller
 
         $dealerCodes = array_values(array_unique(array_map(fn ($o) => (string) $o->dealer_code, $orders)));
         $orderNos = array_values(array_unique(array_map(fn ($o) => (string) $o->order_no, $orders)));
-        $acc = $divs = $invoices = [];
+        $acc = $divs = $names = $invoices = [];
         foreach (array_chunk($dealerCodes, 1000) as $chunk) {
             foreach (DB::table('ACC_MAST')->whereIn('ACC_CODE', $chunk)->get(['ACC_CODE', 'ACC_NAME', 'DIV_CODE']) as $a) $acc[$a->ACC_CODE] = $a;
+            $names += DB::table('dealer')->where('company_id', $ctx->company_id)->whereIn('dealer_code', $chunk)->pluck('name', 'dealer_code')->all();
             foreach (DB::select(
                 "SELECT d.dealer_code, MIN(l.div_code_main) AS div_code
                    FROM dealer d JOIN dealer_person_login l ON l.dealer_id = d.id
@@ -64,7 +65,7 @@ class AdminOrderLifeCycleController extends Controller
         foreach (array_chunk($orderNos, 1000) as $chunk) {
             foreach (DB::select(
                 "SELECT b.ORDER_VRNO AS order_no, b.DO_VRNO AS sl_no, h.ACC_CODE AS dealer_code,
-                        MIN(b.VRNO) AS invoice_no, MIN(h.VRDATE) AS invoice_date,
+                        MIN(b.VRNO) AS invoice_no, MIN(b.DIV_CODE) AS invoice_div, MIN(h.VRDATE) AS invoice_date,
                         SUM(b.VALISSUED) AS net_sale, SUM(b.DRAMT) AS invoice_amt
                    FROM ITEMTRAN_HEAD h
                    JOIN ITEMTRAN_BODY b ON b.VRNO = h.VRNO AND b.DIV_CODE = h.DIV_CODE
@@ -74,13 +75,13 @@ class AdminOrderLifeCycleController extends Controller
             ) as $i) $invoices[$i->order_no . '|' . $i->sl_no . '|' . $i->dealer_code] = $i;
         }
 
-        $rows = array_map(function ($o) use ($acc, $divs, $invoices) {
+        $rows = array_map(function ($o) use ($acc, $divs, $names, $invoices) {
             $inv = $invoices[$o->order_no . '|' . $o->sl_no . '|' . $o->dealer_code] ?? null;
             $a = $acc[$o->dealer_code] ?? null;
             return [
                 'div_code'     => $divs[$o->dealer_code] ?? ($a->DIV_CODE ?? ''),
                 'dealer_code'  => (string) $o->dealer_code,
-                'party_name'   => $a->ACC_NAME ?? (string) $o->dealer_code,
+                'party_name'   => $a->ACC_NAME ?? ($names[$o->dealer_code] ?? (string) $o->dealer_code),
                 'web_order'    => strtoupper(trim((string) $o->order_type)) === 'WEB',
                 'order_date'   => (string) $o->order_date,
                 'order_date_filter' => (string) $o->order_date_filter,
@@ -88,6 +89,7 @@ class AdminOrderLifeCycleController extends Controller
                 'order_no'     => (string) $o->order_no,
                 'approved_amt' => round((float) $o->order_amt * self::APPROVED_FACTOR, 2),
                 'invoice_no'   => $inv->invoice_no ?? null,
+                'invoice_div'  => $inv->invoice_div ?? null,
                 'invoice_date' => $inv->invoice_date ?? null,
                 'net_sale'     => $inv ? round((float) $inv->net_sale, 2) : null,
                 'invoice_amt'  => $inv ? round((float) $inv->invoice_amt, 2) : null,

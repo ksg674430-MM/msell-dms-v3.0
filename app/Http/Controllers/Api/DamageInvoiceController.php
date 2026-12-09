@@ -21,7 +21,7 @@ class DamageInvoiceController extends Controller
     public function index(Request $request)
     {
         $data = $this->service->list($request->only(
-            'from', 'to', 'retailer_id', 'return_replace_status', 'ch_no', 'per_page'
+            'from', 'to', 'retailer_id', 'return_replace_status', 'ch_no', 'per_page', 'in_cart'
         ), $request->user());
 
         return response()->json($data);

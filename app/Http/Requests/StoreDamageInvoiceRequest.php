@@ -30,6 +30,8 @@ class StoreDamageInvoiceRequest extends FormRequest
             'items.*.free_qty'       => 'nullable|numeric',
             'items.*.batch_no'       => 'required|string',
             'items.*.mfg_date'       => 'required|string',
+            'items.*.dis_type'       => 'nullable|in:1,2',
+            'items.*.dis_val'        => 'nullable|numeric|min:0',
             'items.*.spl_disc_type'  => 'nullable|in:1,2',
             'items.*.spl_disc_val'   => 'nullable|numeric|min:0',
             'items.*.cd_type'        => 'nullable|in:1,2',
