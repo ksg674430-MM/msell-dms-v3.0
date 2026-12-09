@@ -43,8 +43,8 @@ class IrnRequestController extends Controller
         }
 
         $existing = DB::table('dms_irn_requests')->where('company_id', self::ERP_COMPANY)->where('dealer_id', $dealerId)->value('status');
-        if ($existing !== null && (int) $existing !== 2) {
-            return response()->json(['status' => false, 'message' => (int) $existing === 1 ? 'You are already allowed to generate IRN.' : 'Your request is already pending approval.'], 409);
+        if ($existing !== null && (int) $existing === 1) {
+            return response()->json(['status' => false, 'message' => 'You are already allowed to generate IRN.'], 409);
         }
 
         $now = now('Asia/Kolkata')->format('Y-m-d H:i:s');
