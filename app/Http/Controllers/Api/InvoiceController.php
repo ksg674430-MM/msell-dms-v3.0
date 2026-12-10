@@ -23,10 +23,11 @@ class InvoiceController extends Controller
         $from = $request->input('from_date', date('Y-m-d'));
         $to   = $request->input('to_date',   date('Y-m-d'));
 
+        $dateCol  = $request->input('date_pref') === 'created' ? 'co.date_added' : 'co.ch_date';
         $where    = [
             "co.ch_dealer_id = ?",
-            "DATE_FORMAT(co.ch_date,'%Y-%m-%d') >= ?",
-            "DATE_FORMAT(co.ch_date,'%Y-%m-%d') <= ?",
+            "{$dateCol} >= ?",
+            "{$dateCol} < DATE_ADD(?, INTERVAL 1 DAY)",
         ];
         $bindings = [$dealerId, $from, $to];
 
