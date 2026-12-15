@@ -148,6 +148,7 @@ Route::prefix('dms-reports')->group(function () {
     Route::put('/keyboard-shortcuts', [KeyboardShortcutController::class, 'update']);
     Route::delete('/keyboard-shortcuts', [KeyboardShortcutController::class, 'reset']);
     Route::get('/voice-abbreviations', [VoiceAbbreviationController::class, 'index']);
+    Route::get('/voice-abbreviations/items', [VoiceAbbreviationController::class, 'items']);
     Route::put('/voice-abbreviations', [VoiceAbbreviationController::class, 'update']);
 
     // ========================================================

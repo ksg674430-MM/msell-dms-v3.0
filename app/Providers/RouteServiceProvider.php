@@ -15,7 +15,7 @@ class RouteServiceProvider extends ServiceProvider
     public function boot(): void
     {
         RateLimiter::for('login', function (Request $request) {
-            return Limit::perMinute(10)->by(strtolower(trim((string) $request->input('uname'))) . '|' . $request->ip());
+            return Limit::perMinute(10)->by(strtolower(trim(is_string($u = $request->input('uname')) ? $u : '')) . '|' . $request->ip());
         });
 
         RateLimiter::for('api', function (Request $request) {

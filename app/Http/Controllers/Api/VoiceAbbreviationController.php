@@ -15,6 +15,20 @@ class VoiceAbbreviationController extends Controller
         return response()->json(['status' => true, 'data' => $this->list((int) $request->user()->company_id)]);
     }
 
+    public function items(Request $request): JsonResponse
+    {
+        $rows = DB::select(
+            "SELECT cp.id, cp.itemcode, COALESCE(NULLIF(cv.product_name, ''), cp.name) AS name, COALESCE(cv.c2_name, '') AS category
+               FROM catalog_product cp
+               LEFT JOIN catalog_view cv ON cv.product_id = cp.id
+              WHERE cp.company_id = ? AND cp.status = 1
+              ORDER BY cp.name ASC",
+            [(int) $request->user()->company_id]
+        );
+
+        return response()->json(['status' => true, 'rows' => collect($rows)->unique('id')->values()->all()]);
+    }
+
     public function update(Request $request): JsonResponse
     {
         $data = $request->validate([
