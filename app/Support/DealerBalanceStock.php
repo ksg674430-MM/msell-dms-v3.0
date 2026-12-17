@@ -14,7 +14,7 @@ class DealerBalanceStock
         $caseMrp = $pcsMrp ? $mrp * $perCase : $mrp;
         $pieceMrp = $pcsMrp ? $mrp : $mrp / $perCase;
         [$cases, $pcs] = self::split((int) round($qty * $perCase), $perCase);
-        $row = DB::selectOne("SELECT id FROM dealer_balance_stock WHERE dealer_id = ? AND product_id = ? AND mfg_date >= ? AND mfg_date < ? ORDER BY mfg_date = ? DESC, id DESC LIMIT 1 FOR UPDATE", [$dealerId, $productId, ...self::month($mfg), $mfg]);
+        $row = DB::selectOne("SELECT id FROM dealer_balance_stock WHERE dealer_id = ? AND product_id = ? AND mfg_date = ? ORDER BY id DESC LIMIT 1 FOR UPDATE", [$dealerId, $productId, $mfg]);
         $values = [
             'user_id' => $dealerId,
             'mrp' => round($caseMrp, 2),
@@ -49,7 +49,7 @@ class DealerBalanceStock
             }
             $mfg = substr((string) $s->mfg, 0, 10);
             $productId = (int) $s->product_id;
-            $row = DB::selectOne("SELECT id, cases, stock_qty, non_salable_quantity FROM dealer_balance_stock WHERE dealer_id = ? AND product_id = ? AND mfg_date >= ? AND mfg_date < ? ORDER BY mfg_date = ? DESC, id DESC LIMIT 1 FOR UPDATE", [$dealerId, $productId, ...self::month($mfg), $mfg]);
+            $row = DB::selectOne("SELECT id, cases, stock_qty, non_salable_quantity FROM dealer_balance_stock WHERE dealer_id = ? AND product_id = ? AND mfg_date = ? ORDER BY id DESC LIMIT 1 FOR UPDATE", [$dealerId, $productId, $mfg]);
             if (!$row) {
                 continue;
             }
@@ -76,11 +76,5 @@ class DealerBalanceStock
     private static function perCase(int $productId): int
     {
         return max((int) DB::table('catalog_product')->where('id', $productId)->value('quantity_per_case'), 1);
-    }
-
-    private static function month(string $date): array
-    {
-        $start = substr($date, 0, 7) . '-01';
-        return [$start, date('Y-m-d', strtotime($start . ' +1 month'))];
     }
 }
