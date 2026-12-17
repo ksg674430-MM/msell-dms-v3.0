@@ -10,42 +10,33 @@ class DealerBalanceStock
 
     public static function replace(int $companyId, int $dealerId, int $productId, string $mfg, float $mrp, float $qty, float $nonSalable, bool $pcsMrp): void
     {
-        $perCase = max((float) DB::table('catalog_product')->where('id', $productId)->value('quantity_per_case'), 1);
+        $perCase = self::perCase($productId);
         $caseMrp = $pcsMrp ? $mrp * $perCase : $mrp;
         $pieceMrp = $pcsMrp ? $mrp : $mrp / $perCase;
-
-        $row = DB::selectOne(
-            "SELECT id FROM dealer_balance_stock
-              WHERE dealer_id = ? AND product_id = ? AND mfg_date >= ? AND mfg_date < ?
-              ORDER BY mfg_date = ? DESC, id DESC
-              LIMIT 1
-              FOR UPDATE",
-            [$dealerId, $productId, ...self::month($mfg), $mfg]
-        );
-
+        [$cases, $pcs] = self::split((int) round($qty * $perCase), $perCase);
+        $row = DB::selectOne("SELECT id FROM dealer_balance_stock WHERE dealer_id = ? AND product_id = ? AND mfg_date >= ? AND mfg_date < ? ORDER BY mfg_date = ? DESC, id DESC LIMIT 1 FOR UPDATE", [$dealerId, $productId, ...self::month($mfg), $mfg]);
         $values = [
-            'mrp'                  => round($caseMrp, 2),
-            'pcs_mrp'              => round($pieceMrp, 2),
-            'stock_qty'            => (int) $qty,
-            'stock_case'           => '0',
-            'cases'                => 0,
+            'user_id' => $dealerId,
+            'mrp' => round($caseMrp, 2),
+            'pcs_mrp' => round($pieceMrp, 2),
+            'cases' => $cases,
+            'stock_case' => (string) $cases,
+            'stock_qty' => $pcs,
             'non_salable_quantity' => (int) $nonSalable,
-            'server_date_time'     => now(),
-            'last_updated_at'      => now(),
+            'server_date_time' => now(),
+            'last_updated_at' => now(),
+            'last_updated_by' => $dealerId,
         ];
-
         if ($row) {
             DB::table('dealer_balance_stock')->where('id', $row->id)->update($values);
             return;
         }
-
         DB::table('dealer_balance_stock')->insert($values + [
-            'company_id'       => $companyId,
-            'order_id'         => 'OPEN' . $dealerId . $productId . str_replace('-', '', $mfg) . now()->format('His'),
-            'dealer_id'        => $dealerId,
-            'user_id'          => 0,
-            'product_id'       => $productId,
-            'mfg_date'         => $mfg,
+            'company_id' => $companyId,
+            'order_id' => now()->format('YmdHis') . $dealerId . $dealerId,
+            'dealer_id' => $dealerId,
+            'product_id' => $productId,
+            'mfg_date' => $mfg,
             'submit_date_time' => now(),
         ]);
     }
@@ -53,19 +44,38 @@ class DealerBalanceStock
     public static function reduce(int $dealerId, array $stockRows): void
     {
         foreach ($stockRows as $s) {
-            if (empty($s->mfg)) continue;
-            DB::update(
-                "UPDATE dealer_balance_stock
-                    SET stock_qty = stock_qty - LEAST(stock_qty, ?),
-                        non_salable_quantity = GREATEST(COALESCE(non_salable_quantity, 0) - ?, 0),
-                        server_date_time = NOW(),
-                        last_updated_at = NOW()
-                  WHERE dealer_id = ? AND product_id = ? AND mfg_date >= ? AND mfg_date < ?
-                  ORDER BY mfg_date = ? DESC, id DESC
-                  LIMIT 1",
-                [max((int) $s->qty, 0), max((int) $s->nonsalable_damage, 0), $dealerId, (int) $s->product_id, ...self::month(substr((string) $s->mfg, 0, 10)), substr((string) $s->mfg, 0, 10)]
-            );
+            if (empty($s->mfg)) {
+                continue;
+            }
+            $mfg = substr((string) $s->mfg, 0, 10);
+            $productId = (int) $s->product_id;
+            $row = DB::selectOne("SELECT id, cases, stock_qty, non_salable_quantity FROM dealer_balance_stock WHERE dealer_id = ? AND product_id = ? AND mfg_date >= ? AND mfg_date < ? ORDER BY mfg_date = ? DESC, id DESC LIMIT 1 FOR UPDATE", [$dealerId, $productId, ...self::month($mfg), $mfg]);
+            if (!$row) {
+                continue;
+            }
+            $perCase = self::perCase($productId);
+            $left = max((int) $row->cases * $perCase + (int) $row->stock_qty - (int) round(max((float) $s->qty, 0) * $perCase), 0);
+            [$cases, $pcs] = self::split($left, $perCase);
+            DB::table('dealer_balance_stock')->where('id', $row->id)->update([
+                'cases' => $cases,
+                'stock_case' => (string) $cases,
+                'stock_qty' => $pcs,
+                'non_salable_quantity' => max((int) $row->non_salable_quantity - max((int) $s->nonsalable_damage, 0), 0),
+                'server_date_time' => now(),
+                'last_updated_at' => now(),
+                'last_updated_by' => $dealerId,
+            ]);
         }
+    }
+
+    public static function split(int $pieces, int $perCase): array
+    {
+        return [intdiv($pieces, $perCase), $pieces % $perCase];
+    }
+
+    private static function perCase(int $productId): int
+    {
+        return max((int) DB::table('catalog_product')->where('id', $productId)->value('quantity_per_case'), 1);
     }
 
     private static function month(string $date): array
