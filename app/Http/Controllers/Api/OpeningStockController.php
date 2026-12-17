@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Support\DealerBalanceStock;
 use App\Support\RateList;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -171,6 +172,10 @@ class OpeningStockController extends Controller
                             $salableQty,
                             $nsQty
                         );
+
+                        if ($companyId === DealerBalanceStock::COMPANY_ID) {
+                            DealerBalanceStock::replace($companyId, $dealerId, $productId, $mfg, $mrp, $qty, $nsQty, (string) $user->quantity_type === '0');
+                        }
                     }
 
                     DB::commit();

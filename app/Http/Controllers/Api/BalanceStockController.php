@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Support\DealerBalanceStock;
 use App\Support\RateList;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -716,7 +717,12 @@ class BalanceStockController extends Controller
             return response()->json(['status' => false, 'message' => 'Stock row not found.'], 404);
         }
 
-        DB::transaction(fn () => app(StockService::class)->deleteRow($dealerId, (int) $stock->id));
+        DB::transaction(function () use ($companyId, $dealerId, $stock) {
+            if ($companyId === DealerBalanceStock::COMPANY_ID) {
+                DealerBalanceStock::reduce($dealerId, DB::select('SELECT product_id, mfg, qty, nonsalable_damage FROM stock WHERE id = ? FOR UPDATE', [$stock->id]));
+            }
+            app(StockService::class)->deleteRow($dealerId, (int) $stock->id);
+        });
 
         return response()->json([
             'status'  => true,
@@ -737,7 +743,12 @@ class BalanceStockController extends Controller
             'ids.*' => ['integer'],
         ]);
 
-        $count = DB::transaction(fn () => app(StockService::class)->deleteRows((int) $user->dealer_id, $data['ids']));
+        $count = DB::transaction(function () use ($user, $data) {
+            if ((int) $user->company_id === DealerBalanceStock::COMPANY_ID) {
+                DealerBalanceStock::reduce((int) $user->dealer_id, DB::table('stock')->where('dealer_id', $user->dealer_id)->whereIn('id', $data['ids'])->lockForUpdate()->get(['product_id', 'mfg', 'qty', 'nonsalable_damage'])->all());
+            }
+            return app(StockService::class)->deleteRows((int) $user->dealer_id, $data['ids']);
+        });
         if (!$count) {
             return response()->json(['status' => false, 'message' => 'Stock row not found.'], 404);
         }
