@@ -33,6 +33,7 @@ class DashboardController extends Controller
             'invoice_amount'     => $this->invoiceAmount($dealerId),
             'target_vs_achieved' => $this->targetVsAchieved($dealerId, date('Y-m')),
             'invoice_details'    => $this->invoiceDetails($dealerId),
+            'orders_received'    => $this->ordersReceived($dealerId, $companyId),
         ]);
     }
 
@@ -319,6 +320,27 @@ class DashboardController extends Controller
         );
 
         return (int) ($row->cnt ?? 0);
+    }
+
+    private function ordersReceived(int $dealerId, int $companyId): array
+    {
+        $row = DB::selectOne(
+            "SELECT COUNT(DISTINCT uso.order_id) AS cnt,
+                    COALESCE(SUM(usod.rate * usod.quantity),0) AS amount
+               FROM user_sales_order uso
+               INNER JOIN user_sales_order_details usod ON usod.order_id = uso.order_id
+              WHERE uso.dealer_id = ?
+                AND uso.company_id = ?
+                AND uso.order_status != '8'
+                AND uso.date >= ?
+                AND uso.date <= ?",
+            [$dealerId, $companyId, date('Y-m-01'), date('Y-m-d 23:59:59')]
+        );
+
+        return [
+            'count'  => (int) ($row->cnt ?? 0),
+            'amount' => (float) ($row->amount ?? 0),
+        ];
     }
 
     private function invoiceAmount(int $dealerId): array
