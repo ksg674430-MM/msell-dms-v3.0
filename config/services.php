@@ -61,4 +61,9 @@ return [
         'allowed_ips' => env('ERP_405_ALLOWED_IPS', ''),
     ],
 
+    'baidyanath_migration' => [
+        'url' => env('BAIDYANATH_MIGRATION_URL', ''),
+        'key' => env('BAIDYANATH_MIGRATION_KEY', ''),
+    ],
+
 ];

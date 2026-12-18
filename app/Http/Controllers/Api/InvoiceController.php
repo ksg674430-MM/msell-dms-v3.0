@@ -813,12 +813,14 @@ class InvoiceController extends Controller
         return response()->json(['status' => false, 'message' => 'Claim already submitted for this invoice.'], 409);
     }
 
+    $isMt = $this->isMtDealer($dealerId);
     $request->validate([
         'contract_form_image'   => ['required', 'image', 'max:4096'],
-        'shop_display_images'   => ['required', 'array', 'min:1', 'max:14'],
+        'shop_display_images'   => ['required', 'array', 'min:1', 'max:' . ($isMt ? 14 : 13)],
         'shop_display_images.*' => ['image', 'max:4096'],
         'other_image_1'         => ['nullable', 'image', 'max:4096'],
         'other_image_2'         => ['nullable', 'image', 'max:4096'],
+        'other_image_3'         => ['nullable', 'image', 'max:4096'],
         'contract_date'         => ['nullable', 'date'],
         'start_date'            => ['nullable', 'date'],
         'display_period_days'   => ['nullable', 'string', 'max:50'],
@@ -828,8 +830,9 @@ class InvoiceController extends Controller
         'visibility_approval.*'   => ['image', 'max:4096'],
         'visibility_verification' => ['nullable', 'array', 'max:10'],
         'visibility_verification.*' => ['image', 'max:4096'],
+        'claim_letter'            => ['nullable', 'array', 'max:10'],
+        'claim_letter.*'          => ['image', 'max:4096'],
     ]);
-    $isMt = $this->isMtDealer($dealerId);
 
     DB::beginTransaction();
     try {
@@ -837,7 +840,7 @@ class InvoiceController extends Controller
         $shop = array_map(fn ($f) => $this->saveClaimFile($f), $request->file('shop_display_images'));
         if ($isMt) {
             $docs['doc_2'] = implode(',', $shop);
-            foreach (['doc_6' => 'dn_db_rasna', 'doc_7' => 'visibility_approval', 'doc_8' => 'visibility_verification'] as $col => $f) {
+            foreach (['doc_6' => 'dn_db_rasna', 'doc_7' => 'visibility_approval', 'doc_8' => 'visibility_verification', 'doc_9' => 'claim_letter'] as $col => $f) {
                 if ($request->hasFile($f)) {
                     $docs[$col] = implode(',', array_map(fn ($file) => url('myupload/claim/' . $this->saveClaimFile($file)), $request->file($f)));
                 }
@@ -847,7 +850,7 @@ class InvoiceController extends Controller
                 $docs['doc_' . ($k + 2)] = $name;
             }
         }
-        foreach ([$isMt ? 'doc_3' : 'doc_16' => 'other_image_1', $isMt ? 'doc_4' : 'doc_17' => 'other_image_2'] as $col => $f) {
+        foreach ([$isMt ? 'doc_3' : 'doc_16' => 'other_image_1', $isMt ? 'doc_4' : 'doc_17' => 'other_image_2', $isMt ? 'doc_10' : 'doc_15' => 'other_image_3'] as $col => $f) {
             if ($request->hasFile($f)) {
                 $docs[$col] = $this->saveClaimFile($request->file($f));
             }

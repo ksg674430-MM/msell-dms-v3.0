@@ -137,11 +137,9 @@ class AdminSchemeController extends Controller
 
             $dealers = 0;
             if ($request->boolean('dealer_all')) {
-                $codes = [];
-                $active = DB::table('dealer')->where('company_id', self::ERP_COMPANY)->where('dealer_status', 1)->whereNotIn('dealer_code', ['', '0'])->distinct()->pluck('dealer_code')->all();
-                foreach (array_chunk($active, 1000) as $chunk) {
-                    array_push($codes, ...DB::table('ACC_MAST')->whereIn('ACC_CODE', $chunk)->where('ACC_STATUS', '!=', 'C')->distinct()->pluck('ACC_CODE')->all());
-                }
+                $codes = DB::table('dealer')->where('company_id', self::ERP_COMPANY)->where('dealer_status', 1)->whereNotIn('dealer_code', ['', '0'])
+                    ->whereNotExists(fn ($q) => $q->select(DB::raw(1))->from('ACC_MAST')->whereColumn('ACC_MAST.ACC_CODE', 'dealer.dealer_code')->where('ACC_MAST.ACC_STATUS', 'C'))
+                    ->distinct()->pluck('dealer_code')->all();
                 foreach (array_chunk($codes, 500) as $chunk) {
                     DB::table('scheme_domain_man')->insert(array_map(fn ($c) => $domain(['item_code' => '0', 'mktg_catg' => '', 'prod_catg' => '0', 'dealer_code' => $c, 'sale_type' => null]), $chunk));
                 }
@@ -167,7 +165,7 @@ class AdminSchemeController extends Controller
 
         return response()->json([
             'status'  => true,
-            'message' => "Scheme {$scheme} created" . ($dealerCount ? " for {$dealerCount} distributors." : ($request->boolean('dealer_all') ? '. No active distributor matched the ERP account list, so no distributor will see it yet.' : '. No distributors were selected, so no distributor will see it yet.')),
+            'message' => "Scheme {$scheme} created" . ($dealerCount ? " for {$dealerCount} distributors." : ($request->boolean('dealer_all') ? '. No active distributor was found, so no distributor will see it yet.' : '. No distributors were selected, so no distributor will see it yet.')),
         ], 201);
     }
 

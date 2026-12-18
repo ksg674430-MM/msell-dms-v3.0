@@ -84,6 +84,7 @@ use App\Http\Controllers\Api\Admin\AdminLogViewerController;
 use App\Http\Controllers\Api\Admin\AdminDistributorController;
 use App\Http\Controllers\Api\Admin\AdminProductMasterController;
 use App\Http\Controllers\Api\Admin\AdminSchemeController;
+use App\Http\Controllers\Api\BaidyanathChallanImportController;
 use App\Http\Controllers\Api\Admin\AdminOrderController;
 use App\Http\Controllers\Api\Admin\AdminPaymentController;
 use App\Http\Controllers\Api\Admin\AdminOrderLifeCycleController;
@@ -363,6 +364,7 @@ Route::get ('/sale-wise-invoice/outstanding', [SaleWiseInvoiceController::class,
     Route::post('/admin/schemes',                       [AdminSchemeController::class, 'store']);
     Route::get ('/admin/schemes/distributors',          [AdminSchemeController::class, 'distributors']);
     Route::get ('/admin/schemes/distributor-wise',      [AdminSchemeController::class, 'distributorScheme']);
+    Route::post('/migration/baidyanath-challans',       BaidyanathChallanImportController::class);
     Route::get ('/admin/orders',                        [AdminOrderController::class, 'index']);
     Route::get ('/admin/payments',                      [AdminPaymentController::class, 'adminIndex']);
     Route::get ('/admin/payments/banks',                [AdminPaymentController::class, 'adminBanks']);
