@@ -41,6 +41,7 @@ class BaidyanathChallanImportController extends Controller
         $missingDealers = [];
         $missingProducts = [];
         $after = (int) $request->input('after_id', 0);
+        $dry = $request->boolean('dry_run');
 
         do {
             $res = Http::timeout(300)->withHeaders(['X-Migration-Key' => $key])
@@ -104,6 +105,11 @@ class BaidyanathChallanImportController extends Controller
                 unset($head['auto']);
                 $head['id'] = $this->freeId((string) $c['id'], $dealerId, (string) (($c['date_added'] ?? '') ?: $c['ch_date']));
 
+                if ($dry) {
+                    $stats['imported']++;
+                    continue;
+                }
+
                 try {
                     DB::transaction(function () use ($head, $lines) {
                         DB::table('challan_order')->insert($head);
@@ -125,7 +131,8 @@ class BaidyanathChallanImportController extends Controller
 
         return response()->json([
             'status'                  => true,
-            'message'                 => "{$stats['imported']} challans imported from the old DMS.",
+            'message'                 => $dry ? "Dry run: {$stats['imported']} challans would be imported. Nothing was saved." : "{$stats['imported']} challans imported from the old DMS.",
+            'dry_run'                 => $dry,
             'stats'                   => $stats,
             'distributors_not_found'  => array_keys($missingDealers),
             'products_not_found'      => $missingProducts,
