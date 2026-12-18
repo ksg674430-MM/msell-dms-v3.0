@@ -781,6 +781,7 @@ class InvoiceController extends Controller
             'data'   => array_merge((array) $invoice, [
                 'claim_exists' => $claim !== null,
                 'claim_status' => $claim ? (int) $claim->claim_status : null,
+                'is_mt'        => $this->isMtDealer($dealerId),
             ]),
         ]);
     }
@@ -821,28 +822,35 @@ class InvoiceController extends Controller
         'contract_date'         => ['nullable', 'date'],
         'start_date'            => ['nullable', 'date'],
         'display_period_days'   => ['nullable', 'string', 'max:50'],
+        'dn_db_rasna'             => ['nullable', 'array', 'max:10'],
+        'dn_db_rasna.*'           => ['image', 'max:4096'],
+        'visibility_approval'     => ['nullable', 'array', 'max:10'],
+        'visibility_approval.*'   => ['image', 'max:4096'],
+        'visibility_verification' => ['nullable', 'array', 'max:10'],
+        'visibility_verification.*' => ['image', 'max:4096'],
     ]);
+    $isMt = $this->isMtDealer($dealerId);
 
     DB::beginTransaction();
     try {
-        // doc_1 = contract form
-        $docs = [];
-        $docs['doc_1'] = $this->saveClaimFile($request->file('contract_form_image'));
-
-        // doc_2 .. doc_15 = shop display images (max 14)
-        $i = 2;
-        foreach ($request->file('shop_display_images') as $f) {
-            if ($i > 15) break;
-            $docs['doc_' . $i] = $this->saveClaimFile($f);
-            $i++;
+        $docs = ['doc_1' => $this->saveClaimFile($request->file('contract_form_image'))];
+        $shop = array_map(fn ($f) => $this->saveClaimFile($f), $request->file('shop_display_images'));
+        if ($isMt) {
+            $docs['doc_2'] = implode(',', $shop);
+            foreach (['doc_6' => 'dn_db_rasna', 'doc_7' => 'visibility_approval', 'doc_8' => 'visibility_verification'] as $col => $f) {
+                if ($request->hasFile($f)) {
+                    $docs[$col] = implode(',', array_map(fn ($file) => url('myupload/claim/' . $this->saveClaimFile($file)), $request->file($f)));
+                }
+            }
+        } else {
+            foreach ($shop as $k => $name) {
+                $docs['doc_' . ($k + 2)] = $name;
+            }
         }
-
-        // doc_16 = other image 1, doc_17 = other image 2
-        if ($request->hasFile('other_image_1')) {
-            $docs['doc_16'] = $this->saveClaimFile($request->file('other_image_1'));
-        }
-        if ($request->hasFile('other_image_2')) {
-            $docs['doc_17'] = $this->saveClaimFile($request->file('other_image_2'));
+        foreach ([$isMt ? 'doc_3' : 'doc_16' => 'other_image_1', $isMt ? 'doc_4' : 'doc_17' => 'other_image_2'] as $col => $f) {
+            if ($request->hasFile($f)) {
+                $docs[$col] = $this->saveClaimFile($request->file($f));
+            }
         }
 
         $row = array_merge([
@@ -866,6 +874,15 @@ class InvoiceController extends Controller
         DB::rollBack();
         return response()->json(['status' => false, 'message' => 'Claim failed: ' . safe_error_message($e)], 500);
     }
+}
+
+private function isMtDealer(int $dealerId): bool
+{
+    return (bool) DB::selectOne(
+        "SELECT 1 FROM dealer d JOIN _dealer_ownership_type ot ON ot.id = d.ownership_type_id
+          WHERE d.id = ? AND (ot.ownership_type = 'MT' OR ot.ownership_type LIKE '%Modern Trade%') LIMIT 1",
+        [$dealerId]
+    );
 }
 
 private function saveClaimFile($file): string

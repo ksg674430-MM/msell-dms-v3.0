@@ -26,6 +26,7 @@ class ClaimReportController extends Controller
             ->leftJoin('_retailer_outlet_category as roc', 'r.class', '=', 'roc.id')
             ->leftJoin('person as p', 'co.ch_user_id', '=', 'p.id')
             ->leftJoin('location_6 as l6', 'd.town_id', '=', 'l6.id')
+            ->leftJoin('_dealer_ownership_type as ot', 'd.ownership_type_id', '=', 'ot.id')
             ->where('claim.company_id', $company)
             ->where('claim.dealer_id', $dealer)
             ->where('claim.date_time', '>=', $from)
@@ -37,15 +38,26 @@ class ClaimReportController extends Controller
                 'd.name as dealer_name', 'l6.name as town_name',
                 'r.name as retailer_name', 'roc.outlet_category as retailer_category',
                 DB::raw("CONCAT_WS(' ', p.first_name, p.middle_name, p.last_name) as tsm_name"),
+                DB::raw("(ot.ownership_type = 'MT' OR ot.ownership_type LIKE '%Modern Trade%') as is_mt"),
             ], $docs))
             ->get();
 
+        $mtDocs = [6 => 'dn_db_rasna', 7 => 'visibility_approval', 8 => 'visibility_verification'];
         foreach ($rows as $row) {
             $images = [];
+            foreach ($mtDocs as $f) {
+                $row->$f = [];
+            }
             foreach (range(1, 17) as $i) {
+                $urls = [];
                 foreach (explode(',', (string) $row->{"doc_$i"}) as $url) {
                     if (($url = trim($url)) === '') continue;
-                    $images[] = str_contains($url, '/') ? $url : url('myupload/claim/' . $url);
+                    $urls[] = str_contains($url, '/') ? $url : url('myupload/claim/' . $url);
+                }
+                if ($row->is_mt && isset($mtDocs[$i])) {
+                    $row->{$mtDocs[$i]} = $urls;
+                } else {
+                    array_push($images, ...$urls);
                 }
                 unset($row->{"doc_$i"});
             }
