@@ -562,6 +562,7 @@ Route::prefix('reports')->group(function () {
     Route::put('/van/retailer-wise-sales/{orderId}', [VanReportController::class, 'updateRetailerWiseSale']);
     Route::get('/van/retailer-wise',             [VanReportController::class, 'retailerWise']);
     Route::get('/claim/display',                 [ClaimReportController::class, 'display']);
+    Route::get('/claim/display/{id}/download',   [ClaimReportController::class, 'download'])->whereNumber('id');
 
      });
     // Dispatch Order

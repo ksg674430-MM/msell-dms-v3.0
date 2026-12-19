@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\Reports\Concerns\ReportFilterTrait;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 
 class ClaimReportController extends Controller
 {
@@ -42,28 +43,96 @@ class ClaimReportController extends Controller
             ], $docs))
             ->get();
 
-        $mtDocs = [6 => 'dn_db_rasna', 7 => 'visibility_approval', 8 => 'visibility_verification'];
         foreach ($rows as $row) {
-            $images = [];
-            foreach ($mtDocs as $f) {
-                $row->$f = [];
+            foreach ($this->groups($row) as $key => $cols) {
+                $row->$key = $this->urls($row, $cols);
             }
             foreach (range(1, 17) as $i) {
-                $urls = [];
-                foreach (explode(',', (string) $row->{"doc_$i"}) as $url) {
-                    if (($url = trim($url)) === '') continue;
-                    $urls[] = str_contains($url, '/') ? $url : url('myupload/claim/' . $url);
-                }
-                if ($row->is_mt && isset($mtDocs[$i])) {
-                    $row->{$mtDocs[$i]} = $urls;
-                } else {
-                    array_push($images, ...$urls);
-                }
                 unset($row->{"doc_$i"});
             }
-            $row->images = $images;
         }
 
         return $this->ok($rows);
+    }
+
+    public function download(Request $request, int $id)
+    {
+        ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
+        $type = (string) $request->query('type');
+
+        $row = DB::table('dms_retailer_images_amount_claim as claim')
+            ->join('dealer as d', 'claim.dealer_id', '=', 'd.id')
+            ->leftJoin('_dealer_ownership_type as ot', 'd.ownership_type_id', '=', 'ot.id')
+            ->where('claim.id', $id)
+            ->where('claim.company_id', $company)
+            ->where('claim.dealer_id', $dealer)
+            ->select(array_merge(
+                ['claim.date_time as submission_date', DB::raw("(ot.ownership_type = 'MT' OR ot.ownership_type LIKE '%Modern Trade%') as is_mt")],
+                array_map(fn ($i) => "claim.doc_$i", range(1, 17))
+            ))
+            ->first();
+        if (!$row) {
+            return response()->json(['message' => 'Claim not found.'], 404);
+        }
+        $groups = $this->groups($row);
+        if (!isset($groups[$type])) {
+            return response()->json(['message' => 'Invalid image type.'], 422);
+        }
+
+        $zipPath = tempnam(sys_get_temp_dir(), 'claim');
+        $zip = new \ZipArchive();
+        $zip->open($zipPath, \ZipArchive::OVERWRITE);
+        $added = 0;
+        foreach ($this->urls($row, $groups[$type]) as $url) {
+            $name = basename((string) parse_url($url, PHP_URL_PATH));
+            $local = public_path('myupload/claim/' . $name);
+            if (str_starts_with($url, url('myupload/claim/')) && is_file($local)) {
+                $zip->addFile($local, ++$added . '_' . $name);
+            } elseif (preg_match('#^https?://#i', $url)) {
+                try {
+                    $res = Http::timeout(30)->get($url);
+                    if ($res->successful() && $res->body() !== '') $zip->addFromString(++$added . '_' . $name, $res->body());
+                } catch (\Throwable) {
+                }
+            }
+        }
+        $zip->close();
+        if (!$added) {
+            @unlink($zipPath);
+            return response()->json(['message' => 'No images found.'], 404);
+        }
+
+        return response()->download($zipPath, "claim_{$id}_{$type}.zip")->deleteFileAfterSend();
+    }
+
+    private function groups(object $row): array
+    {
+        $none = ['dn_db_rasna' => [], 'visibility_approval' => [], 'visibility_verification' => [], 'claim_letter' => []];
+        $mt = (bool) $row->is_mt;
+        if (str_contains(implode(',', array_map(fn ($i) => (string) $row->{"doc_$i"}, range(1, 8))), '/myuploads/dgr_claims/')) {
+            return $mt
+                ? ['contract_form' => [], 'shop_display' => [2], 'other_images' => [3, 4, 5], 'dn_db_rasna' => [6], 'visibility_approval' => [7], 'visibility_verification' => [8], 'claim_letter' => [1]]
+                : ['contract_form' => [1], 'shop_display' => [2], 'other_images' => [3, 4]] + $none;
+        }
+        $oldLayout = (string) $row->submission_date < '2026-12-18 12:37:00'
+            || ($mt && array_filter([5, 11, 12, 13, 14, 15, 16, 17], fn ($i) => trim((string) $row->{"doc_$i"}) !== ''));
+        if ($oldLayout) {
+            return ['contract_form' => [1], 'shop_display' => range(2, 15), 'other_images' => [16, 17]] + $none;
+        }
+        return $mt
+            ? ['contract_form' => [1], 'shop_display' => [2], 'other_images' => [3, 4, 10], 'dn_db_rasna' => [6], 'visibility_approval' => [7], 'visibility_verification' => [8], 'claim_letter' => [9]]
+            : ['contract_form' => [1], 'shop_display' => range(2, 14), 'other_images' => [16, 17, 15]] + $none;
+    }
+
+    private function urls(object $row, array $cols): array
+    {
+        $urls = [];
+        foreach ($cols as $i) {
+            foreach (explode(',', (string) $row->{"doc_$i"}) as $url) {
+                if (($url = trim($url)) === '') continue;
+                $urls[] = str_contains($url, '/') ? $url : url('myupload/claim/' . $url);
+            }
+        }
+        return $urls;
     }
 }
