@@ -46,10 +46,48 @@ class VanReportController extends Controller
         ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
         [$from, $to] = $this->dateRange($request);
 
-        $orders = VanSalesOrder::getVanSalesOrder($company, $from, $to)
-            ->where('ss_van_sales_order.dealer_id', $dealer)
-            ->addSelect('ss_van_sales_order.vehicle_number', 'ss_van_sales_order.meter_reading')
+        // Get van orders with linked SFA sales.
+        // Date filter uses user_sales_order.date (requirement 5).
+        // Van orders without linked SFA sales are included via LEFT JOIN + OR NULL.
+        $orders = DB::table('ss_van_sales_order as svo')
+            ->leftJoin('dealer', 'dealer.id', '=', 'svo.dealer_id')
+            ->leftJoin('csa as csa', 'csa.c_id', '=', 'svo.csa_id')
+            ->leftJoin('location_7', 'location_7.id', '=', 'svo.route_id')
+            ->leftJoin('user_sales_order_extra_details as usoe', 'usoe.van_sale_order_id', '=', 'svo.order_id')
+            ->leftJoin('user_sales_order as uso', function ($join) {
+                $join->on('uso.order_id', '=', 'usoe.order_id')
+                     ->on('uso.company_id', '=', 'svo.company_id');
+            })
+            ->where('svo.company_id', $company)
+            ->where('svo.dealer_id', $dealer)
+            ->where(function ($q) use ($from, $to) {
+                $q->whereBetween('uso.date', [$from, $to])
+                  ->orWhereNull('uso.date');
+            })
+            ->select(
+                'svo.order_id',
+                'svo.sale_date',
+                'svo.date_time',
+                'svo.checkout_date_time',
+                'svo.driver_name',
+                'svo.vehicle_number',
+                'svo.vehicle_id',
+                'svo.meter_reading',
+                'svo.route_id',
+                'svo.csa_id',
+                'dealer.id as dealer_id',
+                'dealer.name as dealer_name',
+                'csa.c_id as csa_id',
+                'csa.csa_name as csa_name',
+                'location_7.name as beat_name',
+                'uso.order_id as sfa_order_id',
+                'uso.date as sale_date_sfa',
+                'uso.user_id as sfa_user_id',
+                'uso.discount as sfa_discount',
+                'uso.amount as sfa_amount',
+            )
             ->get()->keyBy('order_id');
+
         if ($orders->isEmpty()) return $this->ok([]);
         $ids = $orders->keys()->map(fn ($id) => (string) $id)->all();
 
@@ -67,12 +105,67 @@ class VanReportController extends Controller
 
         $secondary = Secondary_Sale::getSecondarySale($ids, $company);
 
+        // Map SFA order_id -> van order_id for payment lookup
         $vanOf = DB::table('user_sales_order_extra_details')->whereIn('van_sale_order_id', $ids)->pluck('van_sale_order_id', 'order_id');
+
+        // Payments: cash, online, credit, cheque, other (requirement 3)
         $payments = [];
         foreach ($this->payments($vanOf->keys()->all()) as $orderId => $p) {
             $van = $vanOf[$orderId];
-            foreach (['cash', 'online', 'credit'] as $f) {
+            foreach (['cash', 'online', 'credit', 'cheque', 'other'] as $f) {
                 $payments[$van][$f] = ($payments[$van][$f] ?? 0) + (float) $p->$f;
+            }
+        }
+
+        // SE Names: distinct sales users per van order (requirement 2)
+        $seUsers = DB::table('user_sales_order_extra_details as usoe')
+            ->join('user_sales_order as uso', 'uso.order_id', '=', 'usoe.order_id')
+            ->whereIn('usoe.van_sale_order_id', $ids)
+            ->whereNotNull('uso.user_id')
+            ->select('usoe.van_sale_order_id', 'uso.user_id')
+            ->distinct()
+            ->get()
+            ->groupBy('van_sale_order_id');
+
+        $seUserIds = [];
+        foreach ($seUsers as $vanOrderId => $rows) {
+            foreach ($rows as $r) {
+                $seUserIds[] = (int) $r->user_id;
+            }
+        }
+        $seUserIds = array_unique($seUserIds);
+
+        $seNames = [];
+        if (!empty($seUserIds)) {
+            $seNames = DB::table('person')
+                ->whereIn('id', $seUserIds)
+                ->pluck(DB::raw("CONCAT_WS(' ', first_name, NULLIF(middle_name, ''), last_name)"), 'id')
+                ->all();
+        }
+
+        // Build per-van-order SE name map (comma-separated, distinct)
+        $seNameMap = [];
+        foreach ($seUsers as $vanOrderId => $rows) {
+            $names = [];
+            foreach ($rows as $r) {
+                $name = $seNames[(int) $r->user_id] ?? '';
+                if ($name !== '' && !in_array($name, $names)) {
+                    $names[] = $name;
+                }
+            }
+            $seNameMap[$vanOrderId] = implode(', ', $names);
+        }
+
+        // Vehicle number resolution for company 309 (requirement 4)
+        $vehicleNos = [];
+        if ($company === 309) {
+            $vehicleIds = $orders->whereNotNull('vehicle_id')->pluck('vehicle_id')->unique()->all();
+            if (!empty($vehicleIds)) {
+                $vehicleNos = DB::table('van')
+                    ->where('status', 1)
+                    ->whereIn('id', $vehicleIds)
+                    ->pluck('van_no', 'id')
+                    ->all();
             }
         }
 
@@ -82,15 +175,28 @@ class VanReportController extends Controller
             $qpc = (float) $d->quantity_per_case;
             if (!isset($rows[$key])) {
                 $h = $orders[$d->order_id];
+
+                // Resolve vehicle number (requirement 4)
+                $vehicleNumber = $h->vehicle_number ?? '';
+                if ($company === 309 && !empty($h->vehicle_id) && isset($vehicleNos[$h->vehicle_id])) {
+                    $vehicleNumber = $vehicleNos[$h->vehicle_id];
+                }
+
+                // SE Name: actual sales users, not csa_id (requirement 2)
+                $seName = $seNameMap[$h->order_id] ?? ($h->csa_name ?? '');
+
+                // Discount: order-level from user_sales_order.discount (requirement 1)
+                $discount = (float) ($h->sfa_discount ?? 0);
+
                 $rows[$key] = [
                     'order_id' => (string) $d->order_id,
                     'product_id' => (int) $d->product_id,
-                    'date' => $h->sale_date,
+                    'date' => $h->sale_date_sfa ?? $h->sale_date,
                     'dealer_name' => $h->dealer_name,
-                    'vehicle_number' => $h->vehicle_number,
+                    'vehicle_number' => $vehicleNumber,
                     'driver_name' => $h->driver_name,
-                    'beat_name' => $h->beat_name,
-                    'csa_name' => $h->csa_name,
+                    'beat_name' => $h->beat_name ?? '',
+                    'csa_name' => $seName,
                     'load_in_time' => $h->date_time,
                     'load_out_time' => $h->checkout_date_time,
                     'start_kms' => $h->meter_reading,
@@ -100,9 +206,10 @@ class VanReportController extends Controller
                     'sku' => $d->sku_name,
                     'rate' => (float) $d->pr_rate,
                     'qpc' => $qpc,
+                    'discount' => $discount,
                     'load_qty' => 0, 'fulfilment_qty' => 0, 'fulfilment_value' => 0,
                     'ready_qty' => 0, 'ready_value' => 0, 'free_qty' => 0,
-                    'cash' => 0, 'online' => 0, 'credit' => 0,
+                    'cash' => 0, 'online' => 0, 'credit' => 0, 'cheque' => 0, 'other' => 0,
                 ];
             }
             $rows[$key]['load_qty'] += $d->cases + ($qpc > 0 ? $d->pcs / $qpc : 0);
@@ -125,22 +232,21 @@ class VanReportController extends Controller
             $rows[$key]['ready_value'] += (float) $s->total_sale;
         }
 
-        $orderValue = [];
         foreach ($rows as &$row) {
             $row['sale_qty'] = $row['fulfilment_qty'] + $row['ready_qty'];
             $row['sale_value'] = $row['fulfilment_value'] + $row['ready_value'];
-            $orderValue[$row['order_id']] = ($orderValue[$row['order_id']] ?? 0) + $row['sale_value'];
         }
         unset($row);
 
+        // Apply order-level payments (no proration, no duplication across product rows)
         foreach ($rows as &$row) {
             $pay = $payments[$row['order_id']] ?? null;
-            $total = $orderValue[$row['order_id']];
-            if ($pay && $total > 0) {
-                $ratio = $row['sale_value'] / $total;
-                foreach (['cash', 'online', 'credit'] as $f) {
-                    $row[$f] = round($pay[$f] * $ratio, 2);
-                }
+            if ($pay) {
+                $row['cash'] = round((float) ($pay['cash'] ?? 0), 2);
+                $row['online'] = round((float) ($pay['online'] ?? 0), 2);
+                $row['cheque'] = round((float) ($pay['cheque'] ?? 0), 2);
+                $row['other'] = round((float) ($pay['other'] ?? 0), 2);
+                $row['credit'] = round((float) ($pay['credit'] ?? 0), 2);
             }
             foreach (['load_qty', 'fulfilment_qty', 'fulfilment_value', 'ready_qty', 'ready_value', 'free_qty', 'sale_qty', 'sale_value'] as $f) {
                 $row[$f] = round($row[$f], 2);
@@ -153,21 +259,56 @@ class VanReportController extends Controller
 
     public function retailerLedger(Request $request)
     {
+        // dd($request->all());
         ['dealer_id' => $dealer] = $this->scope($request);
         [$from, $to] = $this->dateRange($request);
 
         $orders = $this->retailerOrders($dealer, $from, $to);
         if ($orders->isEmpty()) return $this->ok([]);
         $ids = $orders->pluck('order_id')->all();
+// dd($ids);
+        // $sales = DB::table('user_sales_order as o')
+        //     ->join('user_sales_order_details as d', 'd.order_id', '=', 'o.order_id')
+        //     ->whereIn('o.order_id', $ids)
+        //     ->groupBy('o.retailer_id')
+        //     ->select(DB::raw('CAST(o.retailer_id AS CHAR) as retailer_id'),
+        //         DB::raw('SUM(d.case_quantity) as qty'),
+        //         DB::raw('SUM(d.rate * d.quantity + d.case_rate * d.case_quantity) as value'))
+        //     ->get()->keyBy('retailer_id');
 
-        $sales = DB::table('user_sales_order as o')
+        $detailSales = DB::table('user_sales_order as o')
             ->join('user_sales_order_details as d', 'd.order_id', '=', 'o.order_id')
             ->whereIn('o.order_id', $ids)
-            ->groupBy('o.retailer_id')
-            ->select(DB::raw('CAST(o.retailer_id AS CHAR) as retailer_id'),
+            ->select(
+                'o.retailer_id',
                 DB::raw('SUM(d.case_quantity) as qty'),
-                DB::raw('SUM(d.rate * d.quantity + d.case_rate * d.case_quantity) as value'))
-            ->get()->keyBy('retailer_id');
+                DB::raw('SUM(d.rate * d.quantity + d.case_rate * d.case_quantity) as value')
+            )
+            ->groupBy('o.retailer_id');
+
+        $orderSales = DB::table('user_sales_order as o')
+            ->whereIn('o.order_id', $ids)
+            ->select(
+                'o.retailer_id',
+                DB::raw('SUM(o.total_sale_value) as sale_value'),
+                DB::raw('SUM(o.amount) as order_value'),
+                DB::raw('SUM(o.discount) as discount')
+            )
+            ->groupBy('o.retailer_id');
+
+        $sales = DB::query()
+            ->fromSub($orderSales, 'o')
+            ->leftJoinSub($detailSales, 'd', 'd.retailer_id', '=', 'o.retailer_id')
+            ->select(
+                DB::raw('CAST(o.retailer_id AS CHAR) as retailer_id'),
+                'd.qty',
+                'd.value',
+                'o.sale_value',
+                'o.order_value',
+                'o.discount'
+            )
+            ->get()
+            ->keyBy('retailer_id');
 
         $discounts = DB::table('fullfillment_order')
             ->whereIn('order_id', $ids)
@@ -191,8 +332,10 @@ class VanReportController extends Controller
                     'beat_name' => $o->beat_name,
                     'db_name' => $o->db_name,
                     'sale_qty' => (float) ($sales[$rid]->qty ?? 0),
+                    'order_value' => round((float) ($sales[$rid]->order_value ?? 0), 2),
                     'sale_value' => round((float) ($sales[$rid]->value ?? 0), 2),
-                    'discount' => (float) ($discounts[$rid] ?? 0),
+                    'discount' => round((float) ($sales[$rid]->discount ?? 0), 2),
+                    // 'discount' => (float) ($discounts[$rid] ?? 0),
                     'cash' => 0, 'online' => 0, 'cheque' => 0, 'credit' => 0,
                     'se' => [], 'so' => [],
                     'channel' => $o->channel,
@@ -228,13 +371,25 @@ class VanReportController extends Controller
 
         $details = $this->orderDetails($ids);
         $payments = $this->payments($ids);
-        $fulfilment = DB::table('fullfillment_order_details')
-            ->whereIn('order_id', $ids)
-            ->groupBy('order_id', 'product_id')
-            ->select('order_id', 'product_id',
-                DB::raw('SUM(product_fullfiment_cases) as cases'),
-                DB::raw('SUM(product_fullfiment_scheme_cases) as scheme'),
-                DB::raw('SUM(product_value) as value'))
+
+        $orderSales = DB::table('user_sales_order as o')
+            ->whereIn('o.order_id', $ids)
+            ->select(
+                'o.retailer_id',
+                DB::raw('SUM(o.total_sale_value) as sale_value'),
+                DB::raw('SUM(o.amount) as order_value'),
+                DB::raw('SUM(o.discount) as discount')
+            )
+            ->groupBy('o.retailer_id');
+            
+        $fulfilment = DB::table('fullfillment_order_details as fd')
+            ->join('fullfillment_order as fo', 'fo.order_id', '=', 'fd.order_id')
+            ->whereIn('fd.order_id', $ids)
+            ->groupBy('fd.order_id', 'fd.product_id')
+            ->select('fd.order_id', 'fd.product_id',
+                DB::raw('SUM(fd.product_fullfiment_cases) as cases'),
+                DB::raw('SUM(fd.product_fullfiment_scheme_cases) as scheme'),
+                DB::raw('SUM(fd.product_case_rate * fd.product_fullfiment_cases + fd.product_rate * fd.product_fullfiment_qty) as value'))
             ->get()->keyBy(fn ($f) => $f->order_id.'_'.$f->product_id);
         $seniors = $this->seniors($orders->pluck('user_id')->all());
         $names = $this->names(array_merge($orders->pluck('user_id')->all(), $orders->pluck('created_by_person_id')->all()));
@@ -242,10 +397,28 @@ class VanReportController extends Controller
         $rows = [];
         foreach ($orders as $o) {
             $pay = $payments[$o->order_id] ?? null;
+            $isReady = !empty($o->van_sale_order_id);
+            $orderDiscount = (float) ($o->discount ?? 0);
+            $billNo = $this->extractInvoiceNo($o->remarks ?? '');
+
             foreach ($details[$o->order_id] ?? [] as $i => $d) {
                 $ful = $fulfilment[$o->order_id.'_'.$d->product_id] ?? null;
+                $first = $i === 0;
+
+                if ($isReady) {
+                    $orderQty = 0;
+                    $freeQty = 0;
+                    $totalOrderQty = 0;
+                    $orderValue = 0;
+                } else {
+                    $orderQty = (float) $d->case_quantity;
+                    $freeQty = (float) $d->scheme_qty;
+                    $totalOrderQty = (float) $d->case_quantity + (float) $d->scheme_qty;
+                    $orderValue = round($d->rate * $d->quantity + $d->case_rate * $d->case_quantity, 2);
+                }
+
                 $rows[] = [
-                    'first' => $i === 0,
+                    'first' => $first,
                     'date' => $o->date,
                     'order_id' => $o->order_id,
                     'retailer_id' => $o->retailer_id,
@@ -260,19 +433,19 @@ class VanReportController extends Controller
                     'sku' => $d->sku,
                     'product_id' => (int) $d->product_id,
                     'rate_per_case' => (float) $d->case_rate,
-                    'order_qty' => (float) $d->case_quantity,
-                    'free_qty' => (float) $d->scheme_qty,
-                    'total_order_qty' => (float) $d->case_quantity + (float) $d->scheme_qty,
-                    'order_value' => round($d->rate * $d->quantity + $d->case_rate * $d->case_quantity, 2),
+                    'order_qty' => $orderQty,
+                    'free_qty' => $freeQty,
+                    'total_order_qty' => $totalOrderQty,
+                    'order_value' => $orderValue,
                     'fulfilled_cases' => (float) ($ful->cases ?? 0),
                     'fulfilled_scheme' => (float) ($ful->scheme ?? 0),
                     'fulfilled_value' => (float) ($ful->value ?? 0),
-                    'discount' => (float) $d->discount,
+                    'discount' => $first ? $orderDiscount : 0,
                     'sale_value' => (float) ($pay->amount ?? 0),
-                    'cash' => (float) ($pay->cash ?? 0),
-                    'online' => (float) ($pay->online ?? 0),
+                    'cash' => $first ? (float) ($pay->cash ?? 0) : 0,
+                    'online' => $first ? (float) ($pay->online ?? 0) : 0,
                     'credit' => (float) ($pay->credit ?? 0),
-                    'cheque' => (float) ($pay->cheque ?? 0),
+                    'cheque' => $first ? (float) ($pay->cheque ?? 0) : 0,
                     'has_payment' => $pay !== null,
                     'image' => $o->image_name,
                     'order_by' => $names[$o->user_id] ?? '',
@@ -282,6 +455,7 @@ class VanReportController extends Controller
                     'channel' => $o->channel,
                     'created_by' => $names[$o->created_by_person_id] ?? '',
                     'status' => ['0' => 'Inactive', '1' => 'Active'][(string) $o->retailer_status] ?? 'Deleted',
+                    'bill_no' => $billNo,
                 ];
             }
         }
@@ -404,7 +578,7 @@ class VanReportController extends Controller
             ->where('o.dealer_id', $dealer)
             ->whereBetween('o.date', [$from, $to])
             ->orderBy('o.date')->orderBy('o.time')
-            ->select('o.order_id', 'o.date', 'o.user_id', 'o.image_name',
+            ->select('o.order_id', 'o.date', 'o.user_id', 'o.image_name', 'o.remarks', 'o.discount',
                 DB::raw('CAST(o.retailer_id AS CHAR) as retailer_id'),
                 'r.name as retailer_name', 'r.contact_per_name',
                 DB::raw("COALESCE(NULLIF(r.landline, ''), r.other_numbers) as contact_no"),
@@ -439,6 +613,7 @@ class VanReportController extends Controller
                 DB::raw('SUM(online_amount) as online'),
                 DB::raw('SUM(credit_amount) as credit'),
                 DB::raw('SUM(cheque_amount) as cheque'),
+                DB::raw('SUM(other_amount) as other'),
                 DB::raw('SUM(adujment_amount) as adjustment'))
             ->get()->keyBy('order_id');
     }
@@ -473,5 +648,19 @@ class VanReportController extends Controller
             }
         }
         return $out;
+    }
+
+    private function extractInvoiceNo(string $remarks): string
+    {
+        $remarks = trim($remarks);
+        if ($remarks === '') {
+            return '';
+        }
+        // Invoice number format from getInvoiceNo(): vehicleCode + dmy(6 digits) + sequence(4 digits)
+        // e.g. AL07401912260001 (alphanumeric prefix + exactly 10 digits at end)
+        if (preg_match('/^[A-Z0-9]{4,}\d{10}$/i', strtoupper($remarks))) {
+            return $remarks;
+        }
+        return '';
     }
 }
