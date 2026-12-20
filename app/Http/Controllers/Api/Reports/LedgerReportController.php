@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\Reports;
 
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Api\Reports\Concerns\ReportFilterTrait;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -136,6 +137,36 @@ class LedgerReportController extends Controller
         'closing_balance' => round($closing, 2),
     ], ['from' => $from, 'to' => $to, 'retailer_id' => $retailerId]);
 }
+
+    public function distributorLedger(Request $request)
+    {
+        ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
+        if ($company !== 387) return $this->fail('Ledger is not available for your company.', 403);
+
+        [$from, $to] = $this->dateRange($request);
+
+        $rows = DB::table('dealer_ledger_busy_details')
+            ->where('dealer_id', $dealer)->where('company_id', $company)
+            ->where('trans_date', '>=', $from)
+            ->where('trans_date', '<', Carbon::parse($to)->addDay()->toDateString())
+            ->orderBy('trans_date')->orderBy('vocuher_number')
+            ->select(
+                DB::raw("DATE_FORMAT(trans_date,'%Y-%m-%d') as date"),
+                'vocuher_number as voucher_no',
+                'vocuher_type as voucher_type',
+                'vc_code',
+                'narration',
+                DB::raw('ROUND(amount,2) as amount'),
+                DB::raw('ROUND(op_bal,2) as opening_balance'),
+                DB::raw('ROUND(closing_val,2) as closing_balance')
+            )->get();
+
+        return $this->ok([
+            'opening_balance' => (float) ($rows->first()->opening_balance ?? 0),
+            'closing_balance' => (float) ($rows->last()->closing_balance ?? 0),
+            'rows'            => $rows,
+        ], ['from' => $from, 'to' => $to]);
+    }
 
     // =========================================================
     // 3) Retailer Payment list

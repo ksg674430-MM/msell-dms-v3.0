@@ -555,6 +555,7 @@ Route::prefix('reports')->group(function () {
     // Route::get('/ledger/party',                  [LedgerReportController::class, 'partyLedger']);
     Route::get('/ledger/retailer',               [LedgerReportController::class, 'retailerLedger']);
     Route::get('/ledger/retailer-payment',       [LedgerReportController::class, 'retailerPayment']);
+    Route::get('/ledger/distributor',            [LedgerReportController::class, 'distributorLedger']);
     Route::get('/van/ss-sales',                  [VanReportController::class, 'ssVanSales']);
     Route::get('/van/sales',                     [VanReportController::class, 'vanSales']);
     Route::get('/van/retailer-ledger',           [VanReportController::class, 'retailerLedger']);

@@ -181,6 +181,7 @@ class PurchaseOrderController extends Controller
             'items.*.quantity'   => 'required|numeric|gt:0',
             'items.*.batch_no'   => 'required|string|max:50',
             'items.*.mfg_date'   => 'required|string',
+            'items.*.atd_percentage' => 'nullable|numeric|between:0,100',
         ]);
         if ($v->fails()) {
             return response()->json(['status' => false, 'errors' => $v->errors()], 422);
@@ -580,6 +581,7 @@ class PurchaseOrderController extends Controller
             $schAmt    = (float)($it['sch_amt']      ?? $it['scheme_amt']  ?? 0);
             $splAmt    = (float)($it['spl_amt']      ?? 0);
             $atdAmt    = (float)($it['atd_amt']      ?? 0);
+            $atdPct    = (float)($it['atd_percentage'] ?? 0);
             $cgst      = (float)($it['cgst_amount']  ?? 0);
             $sgst      = (float)($it['sgst_amount']  ?? 0);
             $igst      = (float)($it['igst_amount']  ?? 0);
@@ -591,12 +593,12 @@ class PurchaseOrderController extends Controller
                     (id, order_id, company_id, product_id,
                      rate, quantity, scheme_qty,
                      mrp, gross_amt, taxable_amount, td_amount,
-                     sch_amt, spl_amt, cd_amount, atd_amt,
+                     sch_amt, spl_amt, cd_amount, atd_amt, atd_percentage,
                      cgst_amount, sgst_amount, igst_amount,
                      total_amount, pr_rate, cases, pcs,
                      batch_no, purchase_inv,
                      mfg_date, expiry_date, receive_date)
-                 VALUES (?,?,?,?, ?,?,?, ?,?,?,?, ?,?,?,?, ?,?,?, ?,?,?,?, ?,?, ?,?,?)",
+                 VALUES (?,?,?,?, ?,?,?, ?,?,?,?, ?,?,?,?,?, ?,?,?, ?,?,?,?, ?,?, ?,?,?)",
                 [
                     $headerBusinessId,
                     $headerBusinessId,
@@ -613,6 +615,7 @@ class PurchaseOrderController extends Controller
                     $splAmt,
                     $cdAmt,
                     $atdAmt,
+                    $atdPct,
                     $cgst,
                     $sgst,
                     $igst,
