@@ -170,9 +170,13 @@ class VanReportController extends Controller
         }
 
         $rows = [];
+        $discountAssigned = [];
+        $orderLevelAssigned = [];
         foreach ($details as $d) {
             $key = $d->order_id.'_'.$d->product_id;
             $qpc = (float) $d->quantity_per_case;
+            $isFirstProductRow = !isset($discountAssigned[$d->order_id]);
+            $isFirstRowForOrder = !isset($orderLevelAssigned[$d->order_id]);
             if (!isset($rows[$key])) {
                 $h = $orders[$d->order_id];
 
@@ -183,23 +187,24 @@ class VanReportController extends Controller
                 }
 
                 // SE Name: actual sales users, not csa_id (requirement 2)
-                $seName = $seNameMap[$h->order_id] ?? ($h->csa_name ?? '');
+                $seName = $isFirstRowForOrder ? (!empty($seNameMap[$h->order_id] ?? '') ? $seNameMap[$h->order_id] : '') : '';
 
-                // Discount: order-level from user_sales_order.discount (requirement 1)
-                $discount = (float) ($h->sfa_discount ?? 0);
+                // Discount: order-level from user_sales_order.discount, first row only (requirement 2)
+                $discount = $isFirstProductRow ? (float) ($h->sfa_discount ?? 0) : 0;
+                $discountAssigned[$d->order_id] = true;
 
                 $rows[$key] = [
                     'order_id' => (string) $d->order_id,
                     'product_id' => (int) $d->product_id,
-                    'date' => $h->sale_date_sfa ?? $h->sale_date,
-                    'dealer_name' => $h->dealer_name,
-                    'vehicle_number' => $vehicleNumber,
-                    'driver_name' => $h->driver_name,
-                    'beat_name' => $h->beat_name ?? '',
+                    'date' => $isFirstRowForOrder ? ($h->sale_date_sfa ?? $h->sale_date) : '',
+                    'dealer_name' => $isFirstRowForOrder ? $h->dealer_name : '',
+                    'vehicle_number' => $isFirstRowForOrder ? $vehicleNumber : '',
+                    'driver_name' => $isFirstRowForOrder ? $h->driver_name : '',
+                    'beat_name' => $isFirstRowForOrder ? ($h->beat_name ?? '') : '',
                     'csa_name' => $seName,
-                    'load_in_time' => $h->date_time,
-                    'load_out_time' => $h->checkout_date_time,
-                    'start_kms' => $h->meter_reading,
+                    'load_in_time' => $isFirstRowForOrder ? $h->date_time : '',
+                    'load_out_time' => $isFirstRowForOrder ? $h->checkout_date_time : '',
+                    'start_kms' => $isFirstRowForOrder ? $h->meter_reading : '',
                     'classification' => $d->classification_name,
                     'category' => $d->category_name,
                     'product' => $d->product_name,
@@ -211,6 +216,7 @@ class VanReportController extends Controller
                     'ready_qty' => 0, 'ready_value' => 0, 'free_qty' => 0,
                     'cash' => 0, 'online' => 0, 'credit' => 0, 'cheque' => 0, 'other' => 0,
                 ];
+                $orderLevelAssigned[$d->order_id] = true;
             }
             $rows[$key]['load_qty'] += $d->cases + ($qpc > 0 ? $d->pcs / $qpc : 0);
         }
@@ -239,14 +245,19 @@ class VanReportController extends Controller
         unset($row);
 
         // Apply order-level payments (no proration, no duplication across product rows)
+        $paymentAssigned = [];
         foreach ($rows as &$row) {
-            $pay = $payments[$row['order_id']] ?? null;
-            if ($pay) {
-                $row['cash'] = round((float) ($pay['cash'] ?? 0), 2);
-                $row['online'] = round((float) ($pay['online'] ?? 0), 2);
-                $row['cheque'] = round((float) ($pay['cheque'] ?? 0), 2);
-                $row['other'] = round((float) ($pay['other'] ?? 0), 2);
-                $row['credit'] = round((float) ($pay['credit'] ?? 0), 2);
+            $isFirstRowForOrder = !isset($paymentAssigned[$row['order_id']]);
+            if ($isFirstRowForOrder) {
+                $pay = $payments[$row['order_id']] ?? null;
+                if ($pay) {
+                    $row['cash'] = round((float) ($pay['cash'] ?? 0), 2);
+                    $row['online'] = round((float) ($pay['online'] ?? 0), 2);
+                    $row['cheque'] = round((float) ($pay['cheque'] ?? 0), 2);
+                    $row['other'] = round((float) ($pay['other'] ?? 0), 2);
+                    $row['credit'] = round((float) ($pay['credit'] ?? 0), 2);
+                }
+                $paymentAssigned[$row['order_id']] = true;
             }
             foreach (['load_qty', 'fulfilment_qty', 'fulfilment_value', 'ready_qty', 'ready_value', 'free_qty', 'sale_qty', 'sale_value'] as $f) {
                 $row[$f] = round($row[$f], 2);
@@ -384,11 +395,12 @@ class VanReportController extends Controller
             
         $fulfilment = DB::table('fullfillment_order_details as fd')
             ->join('fullfillment_order as fo', 'fo.order_id', '=', 'fd.order_id')
+            ->join('catalog_product as cp', 'cp.id', '=', 'fd.product_id')
             ->whereIn('fd.order_id', $ids)
             ->groupBy('fd.order_id', 'fd.product_id')
             ->select('fd.order_id', 'fd.product_id',
                 DB::raw('SUM(fd.product_fullfiment_cases) as cases'),
-                DB::raw('SUM(fd.product_fullfiment_scheme_cases) as scheme'),
+                DB::raw("SUM((COALESCE(fd.product_fullfiment_scheme_cases, 0) + COALESCE(fd.product_fullfiment_scheme_qty, 0)) / NULLIF(cp.quantity_per_case, 0)) as scheme"),
                 DB::raw('SUM(fd.product_case_rate * fd.product_fullfiment_cases + fd.product_rate * fd.product_fullfiment_qty) as value'))
             ->get()->keyBy(fn ($f) => $f->order_id.'_'.$f->product_id);
         $seniors = $this->seniors($orders->pluck('user_id')->all());
@@ -412,8 +424,8 @@ class VanReportController extends Controller
                     $orderValue = 0;
                 } else {
                     $orderQty = (float) $d->case_quantity;
-                    $freeQty = (float) $d->scheme_qty;
-                    $totalOrderQty = (float) $d->case_quantity + (float) $d->scheme_qty;
+                    $freeQty = $qpc > 0 ? (float) $d->scheme_qty / $qpc : 0;
+                    $totalOrderQty = (float) $d->case_quantity + $freeQty;
                     $orderValue = round($d->rate * $d->quantity + $d->case_rate * $d->case_quantity, 2);
                 }
 
