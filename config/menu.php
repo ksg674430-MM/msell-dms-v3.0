@@ -213,6 +213,8 @@ return [
                 ],
             ],
 
+            ['slug' => 'distributor_ledger', 'label' => 'Ledger', 'icon' => 'fa-caret-right', 'route' => '/reports/distributor-ledger', 'companies' => [387]],
+
             // ---- External reports (legacy app links)
             ['slug' => 'ss_van_sales_report',    'label' => 'SS Van Sales Report',         'icon' => 'fa-caret-right', 'route' => '/reports/ss-van-sales'],
             ['slug' => 'retailer_ledger_report', 'label' => 'Retailer Ledger Report',      'icon' => 'fa-caret-right', 'route' => '/reports/retailer-ledger-report'],

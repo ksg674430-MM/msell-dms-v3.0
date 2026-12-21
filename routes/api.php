@@ -85,6 +85,7 @@ use App\Http\Controllers\Api\Admin\AdminDistributorController;
 use App\Http\Controllers\Api\Admin\AdminProductMasterController;
 use App\Http\Controllers\Api\Admin\AdminSchemeController;
 use App\Http\Controllers\Api\BaidyanathChallanImportController;
+use App\Http\Controllers\Api\BaidyanathStockImportController;
 use App\Http\Controllers\Api\Admin\AdminOrderController;
 use App\Http\Controllers\Api\Admin\AdminPaymentController;
 use App\Http\Controllers\Api\Admin\AdminOrderLifeCycleController;
@@ -365,6 +366,7 @@ Route::get ('/sale-wise-invoice/outstanding', [SaleWiseInvoiceController::class,
     Route::get ('/admin/schemes/distributors',          [AdminSchemeController::class, 'distributors']);
     Route::get ('/admin/schemes/distributor-wise',      [AdminSchemeController::class, 'distributorScheme']);
     Route::post('/migration/baidyanath-challans',       BaidyanathChallanImportController::class);
+    Route::post('/migration/baidyanath-stock',          BaidyanathStockImportController::class);
     Route::get ('/admin/orders',                        [AdminOrderController::class, 'index']);
     Route::get ('/admin/payments',                      [AdminPaymentController::class, 'adminIndex']);
     Route::get ('/admin/payments/banks',                [AdminPaymentController::class, 'adminBanks']);
@@ -555,6 +557,7 @@ Route::prefix('reports')->group(function () {
     // Route::get('/ledger/party',                  [LedgerReportController::class, 'partyLedger']);
     Route::get('/ledger/retailer',               [LedgerReportController::class, 'retailerLedger']);
     Route::get('/ledger/retailer-payment',       [LedgerReportController::class, 'retailerPayment']);
+    Route::get('/ledger/distributor',            [LedgerReportController::class, 'distributorLedger']);
     Route::get('/van/ss-sales',                  [VanReportController::class, 'ssVanSales']);
     Route::get('/van/sales',                     [VanReportController::class, 'vanSales']);
     Route::get('/van/retailer-ledger',           [VanReportController::class, 'retailerLedger']);

@@ -13,6 +13,8 @@ use SimpleSoftwareIO\QrCode\Facades\QrCode;
 
 class InvoiceController extends Controller
 {
+    private const EDIT_DELETE_COMPANIES = [44];
+
     public function index(Request $request): JsonResponse
     {
         $user      = $request->user();
@@ -282,6 +284,9 @@ class InvoiceController extends Controller
     {
         $user     = $request->user();
         $dealerId = (int) $user->dealer_id;
+        if ($deny = $this->editDeleteDenied($user)) {
+            return $deny;
+        }
 
         $invoice = DB::selectOne(
             "SELECT * FROM challan_order WHERE id = ? AND ch_dealer_id = ? LIMIT 1",
@@ -321,7 +326,8 @@ class InvoiceController extends Controller
         try {
         $companyId = (int) $user->company_id;
         $sameState = GstState::same($companyId, (int) $user->state_id, (int) ($validated['retailer_id'] ?? $invoice->ch_retailer_id));
-        DB::transaction(function () use ($id, $invoice, $validated, $dealerId, $companyId, $sameState) {
+        DB::transaction(function () use ($id, $invoice, $validated, $dealerId, $companyId, $sameState, $user) {
+            $before = $this->snapshot($id, $dealerId);
 
             $oldItems = DB::select(
                 "SELECT product_id, qty, free_qty, batch_no, mfg_date, mrp, tax, old_rate, order_id
@@ -484,6 +490,8 @@ class InvoiceController extends Controller
                 ->where('id', $id)
                 ->where('ch_dealer_id', $dealerId)
                 ->update($headerUpdate);
+
+            $this->logChange('EDIT', $invoice, $user, $before, $this->snapshot($id, $dealerId));
         });
         } catch (\RuntimeException $e) {
             return response()->json(['status' => false, 'message' => safe_error_message($e)], 422);
@@ -571,6 +579,9 @@ class InvoiceController extends Controller
     {
         $user     = $request->user();
         $dealerId = (int) $user->dealer_id;
+        if ($deny = $this->editDeleteDenied($user)) {
+            return $deny;
+        }
 
         $invoice = DB::selectOne(
             "SELECT id, ch_no, company_id, dispatch_status, payment_status, isclaim, remark
@@ -603,6 +614,7 @@ class InvoiceController extends Controller
 
         try {
         DB::transaction(function () use ($id, $invoice, $user, $dealerId) {
+            $before = $this->snapshot($id, $dealerId);
 
             $sfaLines = DB::select("SELECT order_id, product_id, qty FROM challan_order_details WHERE ch_id = ?", [$id]);
             app(InvoiceService::class)->reopenSalesOrders($sfaLines, $dealerId);
@@ -635,6 +647,7 @@ class InvoiceController extends Controller
 
             DB::table('challan_order_cancel')->insert($h);
             DB::table('challan_order')->where('id', $id)->where('ch_dealer_id', $dealerId)->delete();
+            $this->logChange('DELETE', $invoice, $user, $before, null);
         });
         } catch (\RuntimeException $e) {
             return response()->json(['status' => false, 'message' => safe_error_message($e)], 422);
@@ -649,6 +662,38 @@ class InvoiceController extends Controller
     }
 
     /* ================= helpers ================= */
+
+    private function editDeleteDenied(object $user): ?JsonResponse
+    {
+        if (in_array((int) $user->company_id, self::EDIT_DELETE_COMPANIES, true)) {
+            return null;
+        }
+        return response()->json(['status' => false, 'message' => 'Editing or deleting invoices is not enabled for your company.'], 403);
+    }
+
+    private function snapshot(string $id, int $dealerId): array
+    {
+        $header = DB::selectOne("SELECT * FROM challan_order WHERE id = ? AND ch_dealer_id = ? LIMIT 1 FOR UPDATE", [$id, $dealerId]);
+        if (!$header) {
+            throw new \RuntimeException('Invoice not found.');
+        }
+        return ['header' => $header, 'items' => DB::select("SELECT * FROM challan_order_details WHERE ch_id = ?", [$id])];
+    }
+
+    private function logChange(string $action, object $invoice, object $user, array $old, ?array $new): void
+    {
+        DB::table('challan_order_log')->insert([
+            'ch_id'      => (string) $invoice->id,
+            'ch_no'      => (string) $invoice->ch_no,
+            'action'     => $action,
+            'dealer_id'  => (int) $user->dealer_id,
+            'company_id' => (int) $user->company_id,
+            'user_id'    => (int) $user->id,
+            'old_data'   => json_encode($old),
+            'new_data'   => $new === null ? null : json_encode($new),
+            'created_at' => now(),
+        ]);
+    }
 
     private function loadItems(array $invoiceIds, int $stateId, ?int $division = null): array
     {
