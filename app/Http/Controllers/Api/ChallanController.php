@@ -1140,7 +1140,7 @@ class ChallanController extends Controller
         $cancelled = DB::selectOne(
             "SELECT MAX(CAST(SUBSTRING(ch_no, ?) AS UNSIGNED)) AS n
                FROM challan_order_cancel
-              WHERE ch_dealer_id = ? AND ch_no LIKE ?",
+              WHERE ch_dealer_id = ? AND ch_no LIKE ?" . ($companyId === 44 ? " AND COALESCE(status, '') <> 'DELETE'" : ''),
             [strlen($prefix) + 1, $dealerId, $prefix . '%']
         );
 
