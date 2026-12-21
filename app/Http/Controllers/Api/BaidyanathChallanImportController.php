@@ -36,12 +36,14 @@ class BaidyanathChallanImportController extends Controller
         $headCols = array_flip(Schema::getColumnListing('challan_order'));
         $lineCols = array_flip(Schema::getColumnListing('challan_order_details'));
 
-        $stats = ['imported' => 0, 'already_imported' => 0, 'no_distributor' => 0, 'missing_product' => 0, 'retailer_not_found' => 0, 'failed' => 0];
+        $stats = ['imported' => 0, 'updated' => 0, 'unchanged' => 0, 'already_exists' => 0, 'no_distributor' => 0, 'missing_product' => 0, 'retailer_not_found' => 0, 'failed' => 0];
         $failed = [];
         $missingDealers = [];
         $missingProducts = [];
         $after = (int) $request->input('after_id', 0);
         $dry = $request->boolean('dry_run');
+        $fullRun = $after === 0;
+        $seen = [];
 
         do {
             $res = Http::timeout(300)->withHeaders(['X-Migration-Key' => $key])
@@ -61,6 +63,8 @@ class BaidyanathChallanImportController extends Controller
             }
 
             foreach ((array) $res->json('challans') as $c) {
+                $oldId = (string) $c['id'];
+                $seen[$oldId] = true;
                 $code = trim((string) $c['dealer_code']);
                 $dealerId = $dealers[$code] ?? null;
                 if (!$dealerId) {
@@ -68,8 +72,9 @@ class BaidyanathChallanImportController extends Controller
                     $missingDealers[$code] = true;
                     continue;
                 }
-                if (DB::table('challan_order')->where('ch_dealer_id', $dealerId)->where('ch_no', $c['ch_no'])->where('ch_date', $c['ch_date'])->exists()) {
-                    $stats['already_imported']++;
+                $map = DB::table('baidyanath_challan_sync')->where('old_id', $oldId)->first();
+                if (!$map && DB::table('challan_order')->where('ch_dealer_id', $dealerId)->where('ch_no', $c['ch_no'])->where('ch_date', $c['ch_date'])->exists()) {
+                    $stats['already_exists']++;
                     continue;
                 }
 
@@ -102,22 +107,46 @@ class BaidyanathChallanImportController extends Controller
                     'ch_created_by'  => 0,
                     'company_id'     => self::COMPANY,
                 ]), $headCols);
-                unset($head['auto']);
-                $head['id'] = $this->freeId((string) $c['id'], $dealerId, (string) (($c['date_added'] ?? '') ?: $c['ch_date']));
+                unset($head['auto'], $head['id']);
+                $hash = sha1(json_encode([$head, $lines]));
+                if ($map && $map->hash === $hash) {
+                    $stats['unchanged']++;
+                    continue;
+                }
+                $stat = $map ? 'updated' : 'imported';
 
                 if ($dry) {
-                    $stats['imported']++;
+                    $stats[$stat]++;
                     continue;
                 }
 
                 try {
-                    DB::transaction(function () use ($head, $lines) {
-                        DB::table('challan_order')->insert($head);
-                        foreach (array_chunk(array_map(fn ($l) => ['ch_id' => $head['id']] + $l, $lines), 500) as $chunk) {
+                    DB::transaction(function () use ($head, $lines, $map, $oldId, $dealerId, $hash, $c) {
+                        if ($map) {
+                            $id = $map->challan_id;
+                            if (!DB::table('challan_order')->where('id', $id)->where('ch_dealer_id', $dealerId)->lockForUpdate()->exists()) {
+                                throw new \RuntimeException('Synced challan is missing in the new DMS.');
+                            }
+                            DB::table('challan_order')->where('id', $id)->update($head);
+                            DB::table('challan_order_details')->where('ch_id', $id)->delete();
+                        } else {
+                            $id = $this->freeId($oldId, $dealerId, (string) (($c['date_added'] ?? '') ?: $c['ch_date']));
+                            DB::table('challan_order')->insert(['id' => $id] + $head);
+                        }
+                        foreach (array_chunk(array_map(fn ($l) => ['ch_id' => $id] + $l, $lines), 500) as $chunk) {
                             DB::table('challan_order_details')->insert($chunk);
                         }
+                        if (DB::table('challan_order_details')->where('ch_id', $id)->count() !== count($lines)) {
+                            throw new \RuntimeException('Saved item count does not match the old DMS.');
+                        }
+                        DB::table('baidyanath_challan_sync')->updateOrInsert(['old_id' => $oldId], [
+                            'challan_id' => $id,
+                            'dealer_id'  => $dealerId,
+                            'hash'       => $hash,
+                            'synced_at'  => now(),
+                        ]);
                     });
-                    $stats['imported']++;
+                    $stats[$stat]++;
                 } catch (\Throwable $e) {
                     $stats['failed']++;
                     if (count($failed) < 20) {
@@ -129,14 +158,24 @@ class BaidyanathChallanImportController extends Controller
             $after = (int) $res->json('next_after_id');
         } while ($after);
 
+        $gone = [];
+        if ($fullRun) {
+            foreach (DB::table('baidyanath_challan_sync as b')->join('challan_order as co', 'co.id', '=', 'b.challan_id')->get(['b.old_id', 'co.ch_no', 'co.ch_date']) as $r) {
+                if (!isset($seen[(string) $r->old_id])) {
+                    $gone[] = $r->ch_no . ' / ' . $r->ch_date;
+                }
+            }
+        }
+
         return response()->json([
             'status'                  => true,
-            'message'                 => $dry ? "Dry run: {$stats['imported']} challans would be imported. Nothing was saved." : "{$stats['imported']} challans imported from the old DMS.",
+            'message'                 => ($dry ? 'Dry run: ' : '') . "{$stats['imported']} new and {$stats['updated']} changed challans " . ($dry ? 'would be synced. Nothing was saved.' : 'synced from the old DMS.'),
             'dry_run'                 => $dry,
             'stats'                   => $stats,
             'distributors_not_found'  => array_keys($missingDealers),
             'products_not_found'      => $missingProducts,
             'failed_challans'         => $failed,
+            'deleted_in_old_dms'      => ['count' => count($gone), 'challans' => array_slice($gone, 0, 100)],
         ]);
     }
 

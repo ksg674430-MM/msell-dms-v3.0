@@ -509,6 +509,104 @@ class StockService
         );
     }
 
+    public function syncSnapshot(int $dealerId, array $rows, string $writtenAt, ?object $last): array
+    {
+        $want = [];
+        foreach ($rows as $r) {
+            if ((int) $r['dealer_id'] !== $dealerId || (float) $r['qty'] < 0 || (float) $r['nonsalable_damage'] < 0) {
+                throw new \RuntimeException('Invalid stock row for product ' . $r['product_id'] . '.');
+            }
+            $key = self::snapshotKey($r);
+            if (isset($want[$key])) {
+                throw new \RuntimeException('Duplicate stock row for product ' . $r['product_id'] . '.');
+            }
+            $want[$key] = ['update_date_time' => $writtenAt] + $r;
+        }
+
+        $have = [];
+        $latest = '';
+        $before = 0.0;
+        foreach (DB::table('stock')->where('dealer_id', $dealerId)->lockForUpdate()->get() as $s) {
+            $key = self::snapshotKey((array) $s);
+            if (isset($have[$key])) {
+                throw new \RuntimeException('The new DMS has the same product, batch, MRP and mfg twice for product ' . $s->product_id . '.');
+            }
+            $have[$key] = (array) $s;
+            $latest = max($latest, (string) $s->update_date_time);
+            $before += (float) $s->qty;
+        }
+
+        if ($last === null && $have) {
+            throw new \RuntimeException('Distributor already has stock entered in the new DMS, so it was not overwritten.');
+        }
+        if ($last !== null && (count($have) !== (int) $last->rows || $latest >= (string) $last->synced_at)) {
+            throw new \RuntimeException('Stock was changed in the new DMS after the last sync on ' . $last->synced_at . ', so it was not overwritten.');
+        }
+
+        $stale = array_column(array_diff_key($have, $want), 'id');
+        foreach (array_chunk($stale, 500) as $ids) {
+            DB::table('stock')->where('dealer_id', $dealerId)->whereIn('id', $ids)->delete();
+        }
+
+        $added = [];
+        $updated = 0;
+        foreach ($want as $key => $r) {
+            if (!isset($have[$key])) {
+                $added[] = $r;
+            } elseif ($this->rowDiffers($have[$key], $r)) {
+                DB::table('stock')->where('id', $have[$key]['id'])->update($r);
+                $updated++;
+            }
+        }
+        foreach (array_chunk($added, 500) as $chunk) {
+            DB::table('stock')->insert($chunk);
+        }
+
+        $saved = DB::table('stock')->where('dealer_id', $dealerId)->get(['product_id', 'batch_no', 'mrp', 'mfg', 'qty', 'nonsalable_damage']);
+        if ($saved->count() !== count($want)) {
+            throw new \RuntimeException('Saved ' . $saved->count() . ' stock rows but expected ' . count($want) . '.');
+        }
+        foreach ($saved as $s) {
+            $e = $want[self::snapshotKey((array) $s)] ?? null;
+            if (!$e || abs((float) $s->qty - (float) $e['qty']) > 0.0005 || abs((float) $s->nonsalable_damage - (float) $e['nonsalable_damage']) > 0.0005) {
+                throw new \RuntimeException('Saved stock does not match old DMS for product ' . $s->product_id . '.');
+            }
+        }
+
+        return [
+            'added'      => count($added),
+            'updated'    => $updated,
+            'removed'    => count($stale),
+            'unchanged'  => count($want) - count($added) - $updated,
+            'qty_before' => round($before, 3),
+        ];
+    }
+
+    protected function rowDiffers(array $have, array $want): bool
+    {
+        foreach ($want as $col => $v) {
+            if ($col === 'update_date_time') {
+                continue;
+            }
+            $h = $have[$col] ?? null;
+            $same = is_numeric($h) && is_numeric($v) ? abs((float) $h - (float) $v) < 0.0000005 : (string) $h === (string) $v;
+            if (!$same) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static function snapshotKey(array $r): string
+    {
+        return implode('|', [
+            (int) $r['product_id'],
+            strtolower(rtrim((string) $r['batch_no'])),
+            number_format((float) $r['mrp'], 2, '.', ''),
+            (string) $r['mfg'],
+        ]);
+    }
+
     protected function isUndated(?string $d): bool
     {
         $d = trim((string) $d);
