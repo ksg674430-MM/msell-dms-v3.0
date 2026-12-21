@@ -424,8 +424,8 @@ class VanReportController extends Controller
                     $orderValue = 0;
                 } else {
                     $orderQty = (float) $d->case_quantity;
-                    $freeQty = $qpc > 0 ? (float) $d->scheme_qty / $qpc : 0;
-                    $totalOrderQty = (float) $d->case_quantity + $freeQty;
+                    $freeQty = (float) $d->scheme_qty;
+                    $totalOrderQty = (float) $d->case_quantity + (float) $d->scheme_qty;
                     $orderValue = round($d->rate * $d->quantity + $d->case_rate * $d->case_quantity, 2);
                 }
 
