@@ -400,7 +400,7 @@ class VanReportController extends Controller
             ->groupBy('fd.order_id', 'fd.product_id')
             ->select('fd.order_id', 'fd.product_id',
                 DB::raw('SUM(fd.product_fullfiment_cases) as cases'),
-                DB::raw("SUM((COALESCE(fd.product_fullfiment_scheme_cases, 0) + COALESCE(fd.product_fullfiment_scheme_qty, 0)) / NULLIF(cp.quantity_per_case, 0)) as scheme"),
+                DB::raw('SUM(COALESCE(fd.product_fullfiment_scheme_cases, 0) + COALESCE(fd.product_fullfiment_scheme_qty, 0) / NULLIF(cp.quantity_per_case, 0)) as scheme'),
                 DB::raw('SUM(fd.product_case_rate * fd.product_fullfiment_cases + fd.product_rate * fd.product_fullfiment_qty) as value'))
             ->get()->keyBy(fn ($f) => $f->order_id.'_'.$f->product_id);
         $seniors = $this->seniors($orders->pluck('user_id')->all());
