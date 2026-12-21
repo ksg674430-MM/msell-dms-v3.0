@@ -46,9 +46,6 @@ class VanReportController extends Controller
         ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
         [$from, $to] = $this->dateRange($request);
 
-        // Get van orders with linked SFA sales.
-        // Date filter uses user_sales_order.date (requirement 5).
-        // Van orders without linked SFA sales are included via LEFT JOIN + OR NULL.
         $orders = DB::table('ss_van_sales_order as svo')
             ->leftJoin('dealer', 'dealer.id', '=', 'svo.dealer_id')
             ->leftJoin('csa as csa', 'csa.c_id', '=', 'svo.csa_id')
@@ -60,10 +57,7 @@ class VanReportController extends Controller
             })
             ->where('svo.company_id', $company)
             ->where('svo.dealer_id', $dealer)
-            ->where(function ($q) use ($from, $to) {
-                $q->whereBetween('uso.date', [$from, $to])
-                  ->orWhereNull('uso.date');
-            })
+            ->whereBetween('uso.date', [$from, $to])
             ->select(
                 'svo.order_id',
                 'svo.sale_date',
