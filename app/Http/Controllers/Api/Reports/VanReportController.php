@@ -41,29 +41,251 @@ class VanReportController extends Controller
         return $this->ok($orders);
     }
 
+    // public function vanSales(Request $request)
+    // {
+    //     ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
+    //     [$from, $to] = $this->dateRange($request);
+
+    //     $orders = DB::table('ss_van_sales_order as svo')
+    //         ->leftJoin('dealer', 'dealer.id', '=', 'svo.dealer_id')
+    //         ->leftJoin('csa as csa', 'csa.c_id', '=', 'svo.csa_id')
+    //         ->leftJoin('location_7', 'location_7.id', '=', 'svo.route_id')
+    //         ->leftJoin('user_sales_order_extra_details as usoe', 'usoe.van_sale_order_id', '=', 'svo.order_id')
+    //         ->leftJoin('user_sales_order as uso', function ($join) {
+    //             $join->on('uso.order_id', '=', 'usoe.order_id')
+    //                  ->on('uso.company_id', '=', 'svo.company_id');
+    //         })
+    //         ->where('svo.company_id', $company)
+    //         ->where('svo.dealer_id', $dealer)
+    //         ->whereBetween('uso.date', [$from, $to])
+    //         ->select(
+    //             'svo.order_id',
+    //             'svo.sale_date',
+    //             'svo.date_time',
+    //             'svo.checkout_date_time',
+    //             'svo.driver_name',
+    //             'svo.vehicle_number',
+    //             'svo.vehicle_id',
+    //             'svo.meter_reading',
+    //             'svo.route_id',
+    //             'svo.csa_id',
+    //             'dealer.id as dealer_id',
+    //             'dealer.name as dealer_name',
+    //             'csa.c_id as csa_id',
+    //             'csa.csa_name as csa_name',
+    //             'location_7.name as beat_name',
+    //             'uso.order_id as sfa_order_id',
+    //             'uso.date as sale_date_sfa',
+    //             'uso.user_id as sfa_user_id',
+    //             'uso.discount as sfa_discount',
+    //             'uso.amount as sfa_amount',
+    //         )
+    //         ->get()->keyBy('order_id');
+
+    //     if ($orders->isEmpty()) return $this->ok([]);
+    //     $ids = $orders->keys()->map(fn ($id) => (string) $id)->all();
+
+    //     $details = VanSalesOrderDetail::getVanSalesOrderDetails($ids, $company);
+
+    //     $fulfilment = DB::table('fullfillment_order as fo')
+    //         ->join('fullfillment_order_details as fd', 'fd.order_id', '=', 'fo.order_id')
+    //         ->whereIn('fo.van_order_id', $ids)
+    //         ->groupBy('fo.van_order_id', 'fd.product_id')
+    //         ->select('fo.van_order_id as order_id', 'fd.product_id',
+    //             DB::raw('SUM(fd.product_fullfiment_cases) as cases'),
+    //             DB::raw('SUM(fd.product_fullfiment_qty) as pcs'),
+    //             DB::raw('SUM(fd.product_rate * fd.product_fullfiment_qty + fd.product_case_rate * fd.product_fullfiment_cases) as value'))
+    //         ->get();
+
+    //     $secondary = Secondary_Sale::getSecondarySale($ids, $company);
+
+    //     // Map SFA order_id -> van order_id for payment lookup
+    //     $vanOf = DB::table('user_sales_order_extra_details')->whereIn('van_sale_order_id', $ids)->pluck('van_sale_order_id', 'order_id');
+
+    //     // Payments: cash, online, credit, cheque, other (requirement 3)
+    //     $payments = [];
+    //     foreach ($this->payments($vanOf->keys()->all()) as $orderId => $p) {
+    //         $van = $vanOf[$orderId];
+    //         foreach (['cash', 'online', 'credit', 'cheque', 'other'] as $f) {
+    //             $payments[$van][$f] = ($payments[$van][$f] ?? 0) + (float) $p->$f;
+    //         }
+    //     }
+
+    //     // SE Names: distinct sales users per van order (requirement 2)
+    //     $seUsers = DB::table('user_sales_order_extra_details as usoe')
+    //         ->join('user_sales_order as uso', 'uso.order_id', '=', 'usoe.order_id')
+    //         ->whereIn('usoe.van_sale_order_id', $ids)
+    //         ->whereNotNull('uso.user_id')
+    //         ->select('usoe.van_sale_order_id', 'uso.user_id')
+    //         ->distinct()
+    //         ->get()
+    //         ->groupBy('van_sale_order_id');
+
+    //     $seUserIds = [];
+    //     foreach ($seUsers as $vanOrderId => $rows) {
+    //         foreach ($rows as $r) {
+    //             $seUserIds[] = (int) $r->user_id;
+    //         }
+    //     }
+    //     $seUserIds = array_unique($seUserIds);
+
+    //     $seNames = [];
+    //     if (!empty($seUserIds)) {
+    //         $seNames = DB::table('person')
+    //             ->whereIn('id', $seUserIds)
+    //             ->pluck(DB::raw("CONCAT_WS(' ', first_name, NULLIF(middle_name, ''), last_name)"), 'id')
+    //             ->all();
+    //     }
+
+    //     // Build per-van-order SE name map (comma-separated, distinct)
+    //     $seNameMap = [];
+    //     foreach ($seUsers as $vanOrderId => $rows) {
+    //         $names = [];
+    //         foreach ($rows as $r) {
+    //             $name = $seNames[(int) $r->user_id] ?? '';
+    //             if ($name !== '' && !in_array($name, $names)) {
+    //                 $names[] = $name;
+    //             }
+    //         }
+    //         $seNameMap[$vanOrderId] = implode(', ', $names);
+    //     }
+
+    //     // Vehicle number resolution for company 309 (requirement 4)
+    //     $vehicleNos = [];
+    //     if ($company === 309) {
+    //         $vehicleIds = $orders->whereNotNull('vehicle_id')->pluck('vehicle_id')->unique()->all();
+    //         if (!empty($vehicleIds)) {
+    //             $vehicleNos = DB::table('van')
+    //                 ->where('status', 1)
+    //                 ->whereIn('id', $vehicleIds)
+    //                 ->pluck('van_no', 'id')
+    //                 ->all();
+    //         }
+    //     }
+
+    //     $rows = [];
+    //     $discountAssigned = [];
+    //     $orderLevelAssigned = [];
+    //     foreach ($details as $d) {
+    //         $key = $d->order_id.'_'.$d->product_id;
+    //         $qpc = (float) $d->quantity_per_case;
+    //         $isFirstProductRow = !isset($discountAssigned[$d->order_id]);
+    //         $isFirstRowForOrder = !isset($orderLevelAssigned[$d->order_id]);
+    //         if (!isset($rows[$key])) {
+    //             $h = $orders[$d->order_id];
+
+    //             // Resolve vehicle number (requirement 4)
+    //             $vehicleNumber = $h->vehicle_number ?? '';
+    //             if ($company === 309 && !empty($h->vehicle_id) && isset($vehicleNos[$h->vehicle_id])) {
+    //                 $vehicleNumber = $vehicleNos[$h->vehicle_id];
+    //             }
+
+    //             // SE Name: actual sales users, not csa_id (requirement 2)
+    //             $seName = $isFirstRowForOrder ? (!empty($seNameMap[$h->order_id] ?? '') ? $seNameMap[$h->order_id] : '') : '';
+
+    //             // Discount: order-level from user_sales_order.discount, first row only (requirement 2)
+    //             $discount = $isFirstProductRow ? (float) ($h->sfa_discount ?? 0) : 0;
+    //             $discountAssigned[$d->order_id] = true;
+
+    //             $rows[$key] = [
+    //                 'order_id' => (string) $d->order_id,
+    //                 'product_id' => (int) $d->product_id,
+    //                 'date' => $isFirstRowForOrder ? ($h->sale_date_sfa ?? $h->sale_date) : '',
+    //                 'dealer_name' => $isFirstRowForOrder ? $h->dealer_name : '',
+    //                 'vehicle_number' => $isFirstRowForOrder ? $vehicleNumber : '',
+    //                 'driver_name' => $isFirstRowForOrder ? $h->driver_name : '',
+    //                 'beat_name' => $isFirstRowForOrder ? ($h->beat_name ?? '') : '',
+    //                 'csa_name' => $seName,
+    //                 'load_in_time' => $isFirstRowForOrder ? $h->date_time : '',
+    //                 'load_out_time' => $isFirstRowForOrder ? $h->checkout_date_time : '',
+    //                 'start_kms' => $isFirstRowForOrder ? $h->meter_reading : '',
+    //                 'classification' => $d->classification_name,
+    //                 'category' => $d->category_name,
+    //                 'product' => $d->product_name,
+    //                 'sku' => $d->sku_name,
+    //                 'rate' => (float) $d->pr_rate,
+    //                 'qpc' => $qpc,
+    //                 'discount' => $discount,
+    //                 'load_qty' => 0, 'fulfilment_qty' => 0, 'fulfilment_value' => 0,
+    //                 'ready_qty' => 0, 'ready_value' => 0, 'free_qty' => 0,
+    //                 'cash' => 0, 'online' => 0, 'credit' => 0, 'cheque' => 0, 'other' => 0,
+    //             ];
+    //             $orderLevelAssigned[$d->order_id] = true;
+    //         }
+    //         $rows[$key]['load_qty'] += $d->cases + ($qpc > 0 ? $d->pcs / $qpc : 0);
+    //     }
+
+    //     foreach ($fulfilment as $f) {
+    //         $key = $f->order_id.'_'.$f->product_id;
+    //         if (!isset($rows[$key])) continue;
+    //         $qpc = $rows[$key]['qpc'];
+    //         $rows[$key]['fulfilment_qty'] += $f->cases + ($qpc > 0 ? $f->pcs / $qpc : 0);
+    //         $rows[$key]['fulfilment_value'] += (float) $f->value;
+    //     }
+
+    //     foreach ($secondary as $s) {
+    //         $key = $s->order_id.'_'.$s->product_id;
+    //         if (!isset($rows[$key])) continue;
+    //         $qpc = $rows[$key]['qpc'];
+    //         $rows[$key]['ready_qty'] += $s->case_quantity + ($qpc > 0 ? $s->quantity / $qpc : 0);
+    //         $rows[$key]['free_qty'] += $qpc > 0 ? $s->scheme_qty / $qpc : 0;
+    //         $rows[$key]['ready_value'] += (float) $s->total_sale;
+    //     }
+
+    //     foreach ($rows as &$row) {
+    //         $row['sale_qty'] = $row['fulfilment_qty'] + $row['ready_qty'];
+    //         $row['sale_value'] = $row['fulfilment_value'] + $row['ready_value'];
+    //     }
+    //     unset($row);
+
+    //     // Apply order-level payments (no proration, no duplication across product rows)
+    //     $paymentAssigned = [];
+    //     foreach ($rows as &$row) {
+    //         $isFirstRowForOrder = !isset($paymentAssigned[$row['order_id']]);
+    //         if ($isFirstRowForOrder) {
+    //             $pay = $payments[$row['order_id']] ?? null;
+    //             if ($pay) {
+    //                 $row['cash'] = round((float) ($pay['cash'] ?? 0), 2);
+    //                 $row['online'] = round((float) ($pay['online'] ?? 0), 2);
+    //                 $row['cheque'] = round((float) ($pay['cheque'] ?? 0), 2);
+    //                 $row['other'] = round((float) ($pay['other'] ?? 0), 2);
+    //                 $row['credit'] = round((float) ($pay['credit'] ?? 0), 2);
+    //             }
+    //             $paymentAssigned[$row['order_id']] = true;
+    //         }
+    //         foreach (['load_qty', 'fulfilment_qty', 'fulfilment_value', 'ready_qty', 'ready_value', 'free_qty', 'sale_qty', 'sale_value'] as $f) {
+    //             $row[$f] = round($row[$f], 2);
+    //         }
+    //     }
+    //     unset($row);
+
+    //     return $this->ok(array_values($rows));
+    // }
+
     public function vanSales(Request $request)
     {
         ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
         [$from, $to] = $this->dateRange($request);
 
-        // Get van orders with linked SFA sales.
-        // Date filter uses user_sales_order.date (requirement 5).
-        // Van orders without linked SFA sales are included via LEFT JOIN + OR NULL.
+        $validVanIds = DB::table('user_sales_order_extra_details as usoe')
+            ->join('user_sales_order as uso', function ($join) use ($company) {
+                $join->on('uso.order_id', '=', 'usoe.order_id')
+                    ->where('uso.company_id', '=', $company);
+            })
+            ->whereBetween('uso.date', [$from, $to])
+            ->distinct()
+            ->pluck('usoe.van_sale_order_id')
+            ->all();
+
+        if (empty($validVanIds)) return $this->ok([]);
+
         $orders = DB::table('ss_van_sales_order as svo')
             ->leftJoin('dealer', 'dealer.id', '=', 'svo.dealer_id')
             ->leftJoin('csa as csa', 'csa.c_id', '=', 'svo.csa_id')
             ->leftJoin('location_7', 'location_7.id', '=', 'svo.route_id')
-            ->leftJoin('user_sales_order_extra_details as usoe', 'usoe.van_sale_order_id', '=', 'svo.order_id')
-            ->leftJoin('user_sales_order as uso', function ($join) {
-                $join->on('uso.order_id', '=', 'usoe.order_id')
-                     ->on('uso.company_id', '=', 'svo.company_id');
-            })
             ->where('svo.company_id', $company)
             ->where('svo.dealer_id', $dealer)
-            ->where(function ($q) use ($from, $to) {
-                $q->whereBetween('uso.date', [$from, $to])
-                  ->orWhereNull('uso.date');
-            })
+            ->whereIn('svo.order_id', $validVanIds)
             ->select(
                 'svo.order_id',
                 'svo.sale_date',
@@ -79,17 +301,23 @@ class VanReportController extends Controller
                 'dealer.name as dealer_name',
                 'csa.c_id as csa_id',
                 'csa.csa_name as csa_name',
-                'location_7.name as beat_name',
-                'uso.order_id as sfa_order_id',
-                'uso.date as sale_date_sfa',
-                'uso.user_id as sfa_user_id',
-                'uso.discount as sfa_discount',
-                'uso.amount as sfa_amount',
+                'location_7.name as beat_name'
             )
             ->get()->keyBy('order_id');
 
         if ($orders->isEmpty()) return $this->ok([]);
         $ids = $orders->keys()->map(fn ($id) => (string) $id)->all();
+
+        $discountByVan = DB::table('user_sales_order_extra_details as usoe')
+            ->join('user_sales_order as uso', function ($join) use ($company) {
+                $join->on('uso.order_id', '=', 'usoe.order_id')
+                    ->where('uso.company_id', '=', $company);
+            })
+            ->whereIn('usoe.van_sale_order_id', $ids)
+            ->groupBy('usoe.van_sale_order_id')
+            ->select('usoe.van_sale_order_id', DB::raw('SUM(uso.discount) as total_discount'))
+            ->pluck('total_discount', 'van_sale_order_id')
+            ->all();
 
         $details = VanSalesOrderDetail::getVanSalesOrderDetails($ids, $company);
 
@@ -105,10 +333,8 @@ class VanReportController extends Controller
 
         $secondary = Secondary_Sale::getSecondarySale($ids, $company);
 
-        // Map SFA order_id -> van order_id for payment lookup
         $vanOf = DB::table('user_sales_order_extra_details')->whereIn('van_sale_order_id', $ids)->pluck('van_sale_order_id', 'order_id');
 
-        // Payments: cash, online, credit, cheque, other (requirement 3)
         $payments = [];
         foreach ($this->payments($vanOf->keys()->all()) as $orderId => $p) {
             $van = $vanOf[$orderId];
@@ -117,7 +343,6 @@ class VanReportController extends Controller
             }
         }
 
-        // SE Names: distinct sales users per van order (requirement 2)
         $seUsers = DB::table('user_sales_order_extra_details as usoe')
             ->join('user_sales_order as uso', 'uso.order_id', '=', 'usoe.order_id')
             ->whereIn('usoe.van_sale_order_id', $ids)
@@ -143,7 +368,6 @@ class VanReportController extends Controller
                 ->all();
         }
 
-        // Build per-van-order SE name map (comma-separated, distinct)
         $seNameMap = [];
         foreach ($seUsers as $vanOrderId => $rows) {
             $names = [];
@@ -156,7 +380,6 @@ class VanReportController extends Controller
             $seNameMap[$vanOrderId] = implode(', ', $names);
         }
 
-        // Vehicle number resolution for company 309 (requirement 4)
         $vehicleNos = [];
         if ($company === 309) {
             $vehicleIds = $orders->whereNotNull('vehicle_id')->pluck('vehicle_id')->unique()->all();
@@ -170,9 +393,13 @@ class VanReportController extends Controller
         }
 
         $rows = [];
+        $discountAssigned = [];
+        $orderLevelAssigned = [];
         foreach ($details as $d) {
             $key = $d->order_id.'_'.$d->product_id;
             $qpc = (float) $d->quantity_per_case;
+            $isFirstProductRow = !isset($discountAssigned[$d->order_id]);
+            $isFirstRowForOrder = !isset($orderLevelAssigned[$d->order_id]);
             if (!isset($rows[$key])) {
                 $h = $orders[$d->order_id];
 
@@ -182,24 +409,25 @@ class VanReportController extends Controller
                     $vehicleNumber = $vehicleNos[$h->vehicle_id];
                 }
 
-                // SE Name: actual sales users, not csa_id (requirement 2)
-                $seName = $seNameMap[$h->order_id] ?? ($h->csa_name ?? '');
+                $seName = $isFirstRowForOrder ? (!empty($seNameMap[$h->order_id] ?? '') ? $seNameMap[$h->order_id] : '') : '';
 
-                // Discount: order-level from user_sales_order.discount (requirement 1)
-                $discount = (float) ($h->sfa_discount ?? 0);
+                $discount = $isFirstProductRow
+                    ? round((float) ($discountByVan[$h->order_id] ?? 0), 2)
+                    : 0;
+                $discountAssigned[$d->order_id] = true;
 
                 $rows[$key] = [
                     'order_id' => (string) $d->order_id,
                     'product_id' => (int) $d->product_id,
-                    'date' => $h->sale_date_sfa ?? $h->sale_date,
-                    'dealer_name' => $h->dealer_name,
-                    'vehicle_number' => $vehicleNumber,
-                    'driver_name' => $h->driver_name,
-                    'beat_name' => $h->beat_name ?? '',
+                    'date' => $isFirstRowForOrder ? $h->sale_date : '',
+                    'dealer_name' => $isFirstRowForOrder ? $h->dealer_name : '',
+                    'vehicle_number' => $isFirstRowForOrder ? $vehicleNumber : '',
+                    'driver_name' => $isFirstRowForOrder ? $h->driver_name : '',
+                    'beat_name' => $isFirstRowForOrder ? ($h->beat_name ?? '') : '',
                     'csa_name' => $seName,
-                    'load_in_time' => $h->date_time,
-                    'load_out_time' => $h->checkout_date_time,
-                    'start_kms' => $h->meter_reading,
+                    'load_in_time' => $isFirstRowForOrder ? $h->date_time : '',
+                    'load_out_time' => $isFirstRowForOrder ? $h->checkout_date_time : '',
+                    'start_kms' => $isFirstRowForOrder ? $h->meter_reading : '',
                     'classification' => $d->classification_name,
                     'category' => $d->category_name,
                     'product' => $d->product_name,
@@ -211,6 +439,7 @@ class VanReportController extends Controller
                     'ready_qty' => 0, 'ready_value' => 0, 'free_qty' => 0,
                     'cash' => 0, 'online' => 0, 'credit' => 0, 'cheque' => 0, 'other' => 0,
                 ];
+                $orderLevelAssigned[$d->order_id] = true;
             }
             $rows[$key]['load_qty'] += $d->cases + ($qpc > 0 ? $d->pcs / $qpc : 0);
         }
@@ -238,15 +467,19 @@ class VanReportController extends Controller
         }
         unset($row);
 
-        // Apply order-level payments (no proration, no duplication across product rows)
+        $paymentAssigned = [];
         foreach ($rows as &$row) {
-            $pay = $payments[$row['order_id']] ?? null;
-            if ($pay) {
-                $row['cash'] = round((float) ($pay['cash'] ?? 0), 2);
-                $row['online'] = round((float) ($pay['online'] ?? 0), 2);
-                $row['cheque'] = round((float) ($pay['cheque'] ?? 0), 2);
-                $row['other'] = round((float) ($pay['other'] ?? 0), 2);
-                $row['credit'] = round((float) ($pay['credit'] ?? 0), 2);
+            $isFirstRowForOrder = !isset($paymentAssigned[$row['order_id']]);
+            if ($isFirstRowForOrder) {
+                $pay = $payments[$row['order_id']] ?? null;
+                if ($pay) {
+                    $row['cash'] = round((float) ($pay['cash'] ?? 0), 2);
+                    $row['online'] = round((float) ($pay['online'] ?? 0), 2);
+                    $row['cheque'] = round((float) ($pay['cheque'] ?? 0), 2);
+                    $row['other'] = round((float) ($pay['other'] ?? 0), 2);
+                    $row['credit'] = round((float) ($pay['credit'] ?? 0), 2);
+                }
+                $paymentAssigned[$row['order_id']] = true;
             }
             foreach (['load_qty', 'fulfilment_qty', 'fulfilment_value', 'ready_qty', 'ready_value', 'free_qty', 'sale_qty', 'sale_value'] as $f) {
                 $row[$f] = round($row[$f], 2);
@@ -384,11 +617,12 @@ class VanReportController extends Controller
             
         $fulfilment = DB::table('fullfillment_order_details as fd')
             ->join('fullfillment_order as fo', 'fo.order_id', '=', 'fd.order_id')
+            ->join('catalog_product as cp', 'cp.id', '=', 'fd.product_id')
             ->whereIn('fd.order_id', $ids)
             ->groupBy('fd.order_id', 'fd.product_id')
             ->select('fd.order_id', 'fd.product_id',
                 DB::raw('SUM(fd.product_fullfiment_cases) as cases'),
-                DB::raw('SUM(fd.product_fullfiment_scheme_cases) as scheme'),
+                DB::raw('SUM(COALESCE(fd.product_fullfiment_scheme_cases, 0) + COALESCE(fd.product_fullfiment_scheme_qty, 0) / NULLIF(cp.quantity_per_case, 0)) as scheme'),
                 DB::raw('SUM(fd.product_case_rate * fd.product_fullfiment_cases + fd.product_rate * fd.product_fullfiment_qty) as value'))
             ->get()->keyBy(fn ($f) => $f->order_id.'_'.$f->product_id);
         $seniors = $this->seniors($orders->pluck('user_id')->all());
