@@ -5,7 +5,6 @@ namespace App\Http\Controllers\Api\Reports;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Api\Reports\Concerns\ReportFilterTrait;
 use App\Secondary_Sale;
-use App\Support\RateList;
 use App\VanSalesOrder;
 use App\VanSalesOrderDetail;
 use Illuminate\Http\Request;
@@ -704,6 +703,13 @@ class VanReportController extends Controller
      * Used by the order-edit modal when a product is selected/changed.
      * Pcs Rate   = retailer_pcs_rate  (mapped as base_price)
      * Case Rate  = retailer_rate      (mapped as case_base_price)
+     *
+     * Selection priority:
+     *  1. Dealer-assigned template (product_rate_list_template where template_type = dealer.template_id)
+     *  2. State-wise fallback (product_rate_list where state_id = dealer's state)
+     *  3. Global fallback (product_rate_list without state filter)
+     *
+     * Duplicate rate records are resolved deterministically by (status DESC, id DESC).
      */
     public function productRate(Request $request)
     {
@@ -714,11 +720,19 @@ class VanReportController extends Controller
             return $this->fail('Product ID is required.', 422, ['field' => 'product_id', 'how_to_fix' => 'Select a product first.']);
         }
 
-        $rate = RateList::forDealer($dealer, $company)->row($productId);
-        if (!$rate) {
+        $result = $this->getDealerProductRate($dealer, $company, $productId);
+        if (!$result['found']) {
             return $this->fail('No base rate found for the selected product.', 422, [
                 'field' => 'product_id',
                 'how_to_fix' => 'Make sure the product is active and has a rate list configured for your dealer.',
+                'details' => [
+                    'dealer_id' => $dealer,
+                    'company_id' => $company,
+                    'product_id' => $productId,
+                    'template_id' => $result['template_id'] ?? null,
+                    'state_id' => $result['state_id'] ?? null,
+                    'searched' => $result['searched'] ?? [],
+                ],
             ]);
         }
 
@@ -733,9 +747,68 @@ class VanReportController extends Controller
             'quantity_per_case' => (int) ($product->quantity_per_case ?? 0),
             'unit' => $product->unit ?? null,
             'hsn_code' => $product->hsn_code ?? null,
-            'base_price' => round((float) ($rate->retailer_pcs_rate ?? 0), 2),
-            'case_base_price' => round((float) ($rate->retailer_rate ?? 0), 2),
+            'base_price' => round((float) ($result['rate']->retailer_pcs_rate ?? 0), 2),
+            'case_base_price' => round((float) ($result['rate']->retailer_rate ?? 0), 2),
+            'rate_source' => $result['source'],
         ]);
+    }
+
+    /**
+     * Resolve a product's base rate using dealer-assigned template first, then fallbacks.
+     *
+     * @return array{found: bool, source: string|null, rate: object|null, template_id: int|null, state_id: int|null, searched: array}
+     */
+    private function getDealerProductRate(int $dealerId, int $companyId, int $productId): array
+    {
+        $dealer = DB::table('dealer')->where('id', $dealerId)->first(['id', 'template_id', 'state_id', 'csa_id']);
+        $templateId = (int) ($dealer->template_id ?? 0);
+        $stateId = (int) ($dealer->state_id ?? 0) ?: (int) DB::table('csa')->where('c_id', $dealer->csa_id ?? 0)->value('state_id');
+
+        $searched = [];
+
+        // 1. Dealer-assigned template: product_rate_list_template where template_type = dealer.template_id
+        if ($templateId > 0) {
+            $rate = DB::table('product_rate_list_template as prl')
+                ->join('catalog_product as cp', 'cp.id', '=', 'prl.product_id')
+                ->where('prl.template_type', $templateId)
+                ->where('prl.product_id', $productId)
+                ->where('cp.company_id', $companyId)
+                ->where('cp.status', 1)
+                ->orderByRaw('prl.status = 1 DESC, prl.id DESC')
+                ->select('prl.*')
+                ->first();
+            $searched[] = ['table' => 'product_rate_list_template', 'template_type' => $templateId];
+            if ($rate) {
+                return ['found' => true, 'source' => 'dealer_template', 'rate' => $rate, 'template_id' => $templateId, 'state_id' => $stateId, 'searched' => $searched];
+            }
+        }
+
+        // 2. State-wise fallback: product_rate_list where state_id = dealer's state
+        if ($stateId > 0) {
+            $rate = DB::table('product_rate_list as prl')
+                ->where('prl.state_id', $stateId)
+                ->where('prl.product_id', $productId)
+                ->orderByRaw('prl.status = 1 DESC, prl.id DESC')
+                ->select('prl.*')
+                ->first();
+            $searched[] = ['table' => 'product_rate_list', 'state_id' => $stateId];
+            if ($rate) {
+                return ['found' => true, 'source' => 'state_fallback', 'rate' => $rate, 'template_id' => $templateId, 'state_id' => $stateId, 'searched' => $searched];
+            }
+        }
+
+        // 3. Global fallback: product_rate_list without state filter
+        $rate = DB::table('product_rate_list as prl')
+            ->where('prl.product_id', $productId)
+            ->orderByRaw('prl.status = 1 DESC, prl.id DESC')
+            ->select('prl.*')
+            ->first();
+        $searched[] = ['table' => 'product_rate_list', 'state_id' => null];
+        if ($rate) {
+            return ['found' => true, 'source' => 'global_fallback', 'rate' => $rate, 'template_id' => $templateId, 'state_id' => $stateId, 'searched' => $searched];
+        }
+
+        return ['found' => false, 'source' => null, 'rate' => null, 'template_id' => $templateId > 0 ? $templateId : null, 'state_id' => $stateId > 0 ? $stateId : null, 'searched' => $searched];
     }
 
     public function updateRetailerWiseSale(Request $request, string $orderId)
