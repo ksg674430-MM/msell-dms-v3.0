@@ -1242,21 +1242,27 @@ class VanReportController extends Controller
 
         // Retailer options
         $retailers = DB::table('retailer')
-            ->where('dealer_id', $dealer)
-            ->select('id', 'name')
-            ->orderBy('name')
+            ->join('dealer_location_rate_list','dealer_location_rate_list.location_id','=','retailer.location_id')
+            ->where('dealer_location_rate_list.dealer_id', $dealer)
+            ->where('retailer.company_id',$company_id)
+            ->select('retailer.id', 'retailer.name')
+            ->groubBy('retailer.id')
+            ->orderBy('retailer.name')
             ->get();
 
         // SKU options
         $skus = DB::table('catalog_product as cp')
             ->join('catalog_2 as c2', 'c2.id', '=', 'cp.catalog_id')
             ->select('cp.id', 'cp.name as sku', 'c2.name as product')
+            ->where('cp.comapny_id',$company_id)
             ->orderBy('cp.name')
             ->get();
 
         // Order By users
         $users = DB::table('person')
-            ->where('dealer_id', $dealer)
+            ->join('dealer_location_rate_list','dealer_location_rate_list.user_id','=','person.id')
+            ->where('dealer_location_rate_list.dealer_id', $dealer)
+            ->where('person.company_id',$company_id)
             ->select('id', DB::raw("CONCAT_WS(' ', first_name, NULLIF(middle_name, ''), last_name) as name"))
             ->orderBy('first_name')
             ->get();
