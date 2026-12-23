@@ -712,7 +712,7 @@ class VanReportController extends Controller
 
         // 2. Check 45-day window
         $orderDate = \Carbon\Carbon::parse($order->date);
-        abort_if($orderDate->diffInDays(now()) > 45, 422, 'Order is older than 45 days.');
+        abort_if($orderDate->diffInDays(now(), true) > 45, 422, 'Order is older than 45 days.');
 
         // 3. Check not already edited
         $existingEdit = DB::table('order_edits')
@@ -1184,13 +1184,20 @@ class VanReportController extends Controller
                 ->where('id', $revertId)
                 ->update(['after_json' => json_encode(['order' => (array) $afterOrder])]);
 
+            $orderRow = DB::table('user_sales_order')
+                ->where('order_id', $orderId)
+                ->where('dealer_id', $dealer)
+                ->where('company_id', $company)
+                ->first();
+            if (!$orderRow) return $this->fail('Order not found.', 404);
+
             // Write revert logs
             DB::table('order_edit_logs')->insert([
                 'order_edit_id' => $edit->id,
                 'action' => 'revert',
                 'revert_id' => $revertId,
                 'table_name' => 'user_sales_order',
-                'row_id' => (string) $order->id ?? '',
+                'row_id' => (string) ($orderRow->id ?? $orderId),
                 'field_name' => 'revert',
                 'old_value' => 'edited',
                 'new_value' => 'reverted',
@@ -1234,7 +1241,7 @@ class VanReportController extends Controller
         // Check edit eligibility
         $alreadyEdited = DB::table('order_edits')->where('company_id', $company)->where('order_id', $orderId)->exists();
         $orderDate = \Carbon\Carbon::parse($order->date);
-        $daysOld = $orderDate->diffInDays(now());
+        $daysOld = $orderDate->diffInDays(now(), true);
         $editable = !$alreadyEdited && $daysOld <= 45;
         $reason = null;
         if ($alreadyEdited) $reason = 'Order has already been edited.';
@@ -1244,9 +1251,9 @@ class VanReportController extends Controller
         $retailers = DB::table('retailer')
             ->join('dealer_location_rate_list','dealer_location_rate_list.location_id','=','retailer.location_id')
             ->where('dealer_location_rate_list.dealer_id', $dealer)
-            ->where('retailer.company_id',$company_id)
+            ->where('retailer.company_id',$company)
             ->select('retailer.id', 'retailer.name')
-            ->groubBy('retailer.id')
+            ->groupBy('retailer.id')
             ->orderBy('retailer.name')
             ->get();
 
@@ -1254,7 +1261,7 @@ class VanReportController extends Controller
         $skus = DB::table('catalog_product as cp')
             ->join('catalog_2 as c2', 'c2.id', '=', 'cp.catalog_id')
             ->select('cp.id', 'cp.name as sku', 'c2.name as product')
-            ->where('cp.comapny_id',$company_id)
+            ->where('cp.company_id',$company)
             ->orderBy('cp.name')
             ->get();
 
@@ -1262,8 +1269,8 @@ class VanReportController extends Controller
         $users = DB::table('person')
             ->join('dealer_location_rate_list','dealer_location_rate_list.user_id','=','person.id')
             ->where('dealer_location_rate_list.dealer_id', $dealer)
-            ->where('person.company_id',$company_id)
-            ->select('id', DB::raw("CONCAT_WS(' ', first_name, NULLIF(middle_name, ''), last_name) as name"))
+            ->where('person.company_id',$company)
+            ->select('person.id', DB::raw("CONCAT_WS(' ', first_name, NULLIF(middle_name, ''), last_name) as name"))
             ->orderBy('first_name')
             ->get();
 
