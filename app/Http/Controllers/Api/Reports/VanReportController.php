@@ -1368,8 +1368,17 @@ class VanReportController extends Controller
                     throw new \RuntimeException('COMPANY_309_RETAILER_BLOCKED');
                 }
 
-                // Calculate new net value
-                $oldNetValue   = (float) $order->total_sale_value;
+                // Calculate Original Order Value from locked original detail records
+                // Formula: SUM(rate × quantity[pcs] + case_rate × case_quantity[order_qty])
+                $oldOrderValue = 0;
+                foreach ($currentDetails as $detail) {
+                    $oldOrderValue += round(
+                        (float) $detail->rate * (int) $detail->quantity +
+                        (float) $detail->case_rate * (int) $detail->case_quantity,
+                        2
+                    );
+                }
+                $oldNetValue = round($oldOrderValue - (float) $order->discount, 2);
                 $newOrderValue = 0;
                 foreach ($validatedLines as $line) {
                     $newOrderValue += round(
@@ -1386,6 +1395,7 @@ class VanReportController extends Controller
 
                 \Log::info('[updateSale] Calculations', [
                     'order_id'        => $orderId,
+                    'old_order_value' => $oldOrderValue,
                     'old_net_value'   => $oldNetValue,
                     'new_order_value' => $newOrderValue,
                     'new_discount'    => $newDiscount,
@@ -1398,8 +1408,10 @@ class VanReportController extends Controller
                 if ($newDue < 0) {
                     throw new \RuntimeException('NEGATIVE_DUE:' . json_encode([
                         'original_due'              => $oldDue,
-                        'original_total_sale_value' => $oldNetValue,
-                        'new_total_sale_value'      => $newNetValue,
+                        'original_order_value'      => $oldOrderValue,
+                        'original_net_order_value'  => $oldNetValue,
+                        'new_order_value'           => $newOrderValue,
+                        'new_net_order_value'       => $newNetValue,
                         'resulting_due'             => $newDue,
                     ]));
                 }
