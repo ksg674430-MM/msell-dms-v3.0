@@ -7,17 +7,19 @@ use Illuminate\Support\Facades\Schema;
 
 class InvoiceService
 {
-    public function reason(string $invoiceId, int $dealerId, bool $cancelling = false): ?string
+    private const RECEIVED = 'The distributor has already received this invoice, so it cannot be edited, cancelled or deleted.';
+
+    public function reason(string $invoiceId, int $dealerId): ?string
     {
         $inv = DB::selectOne(
-            "SELECT id, dispatch_status, payment_status, isclaim, ch_created_for_dealer_id
+            "SELECT id, ch_no, dispatch_status, payment_status, isclaim, ch_retailer_id, ch_created_for_dealer_id
                FROM challan_order
               WHERE id = ? AND ch_dealer_id = ?
               LIMIT 1",
             [$invoiceId, $dealerId]
         );
         if (!$inv) return 'Invoice not found.';
-        if ((int) $inv->ch_created_for_dealer_id > 0 && !$cancelling) return 'Invoice billed against a distributor order cannot be edited or deleted. Cancel it instead.';
+        if ($this->distributorOrder($inv)['received']) return self::RECEIVED;
 
         if ((int) $inv->dispatch_status === 3) return 'Invoice already cancelled.';
         if ((int) $inv->dispatch_status === 1) return 'Invoice already dispatched.';
@@ -141,29 +143,158 @@ class InvoiceService
         $this->refreshOrderStatus($orderId, $dealerId);
     }
 
-    public function reopenDistributorOrder(string $invoiceId, int $distributorId): void
+    public function distributorOrders(array $invoices): array
     {
-        $orderId = (string) DB::scalar("SELECT order_id FROM challan_order_details WHERE ch_id = ? AND order_id <> '' LIMIT 1", [$invoiceId]);
-        $po = $orderId === '' ? null : DB::selectOne(
-            "SELECT auto, receive_date FROM purchase_order WHERE id = ? AND dealer_id = ? LIMIT 1 FOR UPDATE",
-            [$orderId, $distributorId]
-        );
-        if (!$po) throw new \RuntimeException('The distributor order for this invoice was not found.');
-        if (!empty($po->receive_date) && !str_starts_with((string) $po->receive_date, '0000')) {
-            throw new \RuntimeException('The distributor has already received this invoice, so it cannot be cancelled.');
-        }
+        $found = [];
+        foreach (array_chunk($invoices, 1000) as $chunk) {
+            $buyers = $numbers = $ids = [];
+            foreach ($chunk as $inv) {
+                $buyers[] = $this->buyerId($inv);
+                $ids[]    = (string) $inv->id;
+                array_push($numbers, (string) $inv->ch_no, 'ADL-' . $inv->ch_no);
+            }
 
-        DB::update("UPDATE purchase_order SET challan_no = '0', ch_date = NULL WHERE auto = ?", [(int) $po->auto]);
-        DB::delete("DELETE FROM purchase_order_details WHERE order_id = ?", [$orderId]);
-        DB::insert(
-            "INSERT INTO purchase_order_details (id, order_id, company_id, product_id, mrp, rate, quantity, scheme_qty, cases, pcs, pr_rate)
-             SELECT dd.order_id, dd.order_id, o.company_id, dd.product_id, dd.mrp, dd.rate, dd.quantity, dd.free_qty, 0, 0, 0
-               FROM demand_order_details dd
-               JOIN demand_order o ON o.order_id = dd.order_id
-              WHERE dd.order_id = ?",
-            [$orderId]
+            $orders = DB::table('purchase_order')
+                ->whereIn('dealer_id', array_values(array_unique(array_filter($buyers))))
+                ->where(fn ($q) => $q->whereIn('challan_no', $numbers)->orWhereIn('order_id', $numbers)->orWhereIn('id', $ids))
+                ->get(['auto', 'id', 'order_id', 'dealer_id', 'challan_no', 'receive_date'])
+                ->groupBy('dealer_id');
+
+            foreach ($chunk as $inv) {
+                $chNo  = (string) $inv->ch_no;
+                $mine  = $orders->get($this->buyerId($inv), collect())->filter(fn ($po) => (string) $po->order_id === $chNo
+                    || (string) $po->challan_no === 'ADL-' . $chNo
+                    || ((int) $inv->ch_created_for_dealer_id > 0 && ((string) $po->id === (string) $inv->id || (string) $po->challan_no === $chNo)));
+                $order = $mine->first(fn ($po) => (string) $po->order_id === $chNo
+                    || (string) $po->challan_no === 'ADL-' . $chNo
+                    || ((string) $po->id === (string) $inv->id && (string) $po->challan_no === $chNo));
+
+                $found[(string) $inv->id] = [
+                    'buyer_id' => (int) $inv->ch_created_for_dealer_id > 0 || $order ? $this->buyerId($inv) : 0,
+                    'order'    => $order,
+                    'received' => $mine->contains(fn ($po) => $this->isReceived($po->receive_date)),
+                ];
+            }
+        }
+        return $found;
+    }
+
+    public function distributorOrder(object $invoice): array
+    {
+        $found = $this->distributorOrders([$invoice])[(string) $invoice->id];
+        if ($found['order'] || $found['received'] || !$found['buyer_id']) return $found;
+
+        $order = DB::selectOne(
+            "SELECT po.auto, po.id, po.order_id, po.dealer_id, po.challan_no, po.receive_date
+               FROM purchase_order po
+               JOIN purchase_order_details pod ON pod.order_id = po.order_id
+              WHERE po.dealer_id = ? AND pod.purchase_inv = ?
+              LIMIT 1",
+            [$found['buyer_id'], 'ADL-' . $invoice->ch_no]
         );
-        DB::update("UPDATE demand_order SET status = 0, challan_no = NULL, ch_date = NULL WHERE order_id = ?", [$orderId]);
+        return $order ? ['order' => $order, 'received' => $this->isReceived($order->receive_date)] + $found : $found;
+    }
+
+    public function lockDistributorOrder(object $order): array
+    {
+        $header = DB::selectOne("SELECT * FROM purchase_order WHERE auto = ? LIMIT 1 FOR UPDATE", [(int) $order->auto]);
+        if (!$header) throw new \RuntimeException('The distributor order for this invoice was changed. Reload and try again.');
+        if ($this->isReceived($header->receive_date)) throw new \RuntimeException(self::RECEIVED);
+
+        return ['header' => $header, 'items' => DB::table('purchase_order_details')->whereIn('order_id', $this->orderKeys($order))->get()->all()];
+    }
+
+    public function rewriteDistributorOrder(array $locked, object $invoice, array $lines, string $chDate, bool $sameState): void
+    {
+        $order = $locked['header'];
+        $first = $locked['items'][0] ?? null;
+        $old   = (string) $order->challan_no === 'ADL-' . $invoice->ch_no;
+        $codes = DB::table('catalog_product')->whereIn('id', array_column($lines, 'product_id'))->pluck('itemcode', 'id');
+
+        DB::table('purchase_order_details')->whereIn('order_id', $this->orderKeys($order))->delete();
+        DB::table('purchase_order_details')->insert(array_map(function ($l) use ($order, $first, $old, $codes, $sameState) {
+            $vat = (float) $l['vat_amt'];
+            return [
+                'id'             => $first->id ?? $order->id,
+                'order_id'       => $first->order_id ?? $order->id,
+                'company_id'     => $first->company_id ?? $order->company_id,
+                'purchase_inv'   => $first->purchase_inv ?? null,
+                'product_id'     => $l['product_id'],
+                'item_code'      => mb_substr((string) ($codes[$l['product_id']] ?? ''), 0, 10),
+                'rate'           => $l['product_rate'],
+                'pr_rate'        => $l['product_rate'],
+                'quantity'       => (int) round((float) $l['qty']),
+                'scheme_qty'     => (int) round((float) $l['free_qty']),
+                'mrp'            => $l['mrp'],
+                'batch_no'       => $l['batch_no'],
+                'mfg_date'       => $l['mfg_date'] > '1971-01-01' ? $l['mfg_date'] : null,
+                'cases'          => 0,
+                'pcs'            => 0,
+                'gross_amt'      => round((float) $l['qty'] * (float) $l['product_rate'], 2),
+                'td_amount'      => $l['dis_amt'],
+                'sch_amt'        => 0,
+                'spl_amt'        => $l['cash_amt'],
+                'cd_amount'      => $old ? $l['spl_disc_amt'] : round($l['spl_disc_amt'] + $l['cd_amt'], 2),
+                'atd_amt'        => $old ? $l['cd_amt'] : 0,
+                'taxable_amount' => round((float) $l['taxable_amt'] - $vat, 2),
+                'cgst_amount'    => $sameState ? round($vat / 2, 2) : 0,
+                'sgst_amount'    => $sameState ? round($vat / 2, 2) : 0,
+                'igst_amount'    => $sameState ? 0 : $vat,
+                'gst_percentage' => $l['tax'],
+                'total_amount'   => $l['taxable_amt'],
+            ];
+        }, $lines));
+
+        DB::update("UPDATE purchase_order SET ch_date = ? WHERE auto = ?", [$chDate, (int) $order->auto]);
+        if ($orderId = $this->demandOrderId((string) $invoice->id)) {
+            DB::update("UPDATE demand_order SET ch_date = ? WHERE order_id = ? AND challan_no = ?", [$chDate, $orderId, (string) $invoice->ch_no]);
+        }
+    }
+
+    public function reopenDistributorOrder(object $invoice, ?array $locked): void
+    {
+        $orderId = $this->demandOrderId((string) $invoice->id);
+        $order   = $locked['header'] ?? null;
+
+        if ($order) {
+            DB::table('purchase_order_details')->whereIn('order_id', $this->orderKeys($order))->delete();
+        }
+        if ($order && (string) $order->id !== (string) $invoice->id) {
+            DB::delete("DELETE FROM purchase_order WHERE auto = ?", [(int) $order->auto]);
+        } elseif ($order) {
+            DB::update("UPDATE purchase_order SET challan_no = '0', ch_date = NULL WHERE auto = ?", [(int) $order->auto]);
+            DB::insert(
+                "INSERT INTO purchase_order_details (id, order_id, company_id, product_id, mrp, rate, quantity, scheme_qty, cases, pcs, pr_rate)
+                 SELECT dd.order_id, dd.order_id, o.company_id, dd.product_id, dd.mrp, dd.rate, dd.quantity, dd.free_qty, 0, 0, 0
+                   FROM demand_order_details dd
+                   JOIN demand_order o ON o.order_id = dd.order_id
+                  WHERE dd.order_id = ?",
+                [(string) $order->id]
+            );
+        }
+        if ($orderId !== '') {
+            DB::update("UPDATE demand_order SET status = 0, challan_no = NULL, ch_date = NULL WHERE order_id = ?", [$orderId]);
+        }
+    }
+
+    protected function buyerId(object $invoice): int
+    {
+        return (int) $invoice->ch_created_for_dealer_id ?: (int) $invoice->ch_retailer_id;
+    }
+
+    protected function demandOrderId(string $invoiceId): string
+    {
+        return (string) DB::scalar("SELECT order_id FROM challan_order_details WHERE ch_id = ? AND order_id NOT IN ('', '0') LIMIT 1", [$invoiceId]);
+    }
+
+    protected function orderKeys(object $order): array
+    {
+        return array_values(array_unique([(string) $order->id, (string) $order->order_id]));
+    }
+
+    protected function isReceived(?string $receiveDate): bool
+    {
+        return !empty($receiveDate) && !str_starts_with($receiveDate, '0000');
     }
 
     public function reopenSalesOrders(array $lines, int $dealerId): void
