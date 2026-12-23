@@ -1020,7 +1020,34 @@ class MtImagesClaimApiController extends Controller
         }
 
         $records = $q->orderBy('samplingclaim.date_time', 'DESC')->get();
+
+        $party = DB::table('dealer')
+            ->leftJoin('_dealer_ownership_type', '_dealer_ownership_type.id', '=', 'dealer.ownership_type_id')
+            ->where('dealer.id', $ctx->dealer_id)
+            ->first(['dealer.name', 'dealer.dealer_code', '_dealer_ownership_type.ownership_type']);
+
+        $items = DB::table('samplingclaim_details')
+            ->leftJoin('catalog_product', 'catalog_product.id', '=', 'samplingclaim_details.product_id')
+            ->select(
+                'samplingclaim_details.*',
+                'catalog_product.name as product_name',
+                DB::raw('ROUND(COALESCE(NULLIF(samplingclaim_details.qty_pcs, 0) / NULLIF(samplingclaim_details.qty_case, 0), catalog_product.quantity_per_case), 2) as pack_size')
+            )
+            ->whereIn('samplingclaim_details.sampling_id', $records->map(fn ($record) => (string) $record->id))
+            ->orderBy('samplingclaim_details.id')
+            ->get()
+            ->each(function ($item) {
+                $item->images = [];
+                for ($n = 1; $n <= self::SAMPLING_MAX_IMAGES; $n++) {
+                    $path = $item->{"doc_$n"};
+                    if (empty($path)) continue;
+                    $item->images[] = is_file(public_path($path)) ? url($path) : legacy_public_url($path);
+                }
+            })
+            ->groupBy('sampling_id');
+
         foreach ($records as $record) {
+            $record->items = $items[$record->id] ?? [];
             foreach (array_keys(self::SAMPLING_CLAIM_IMAGES) as $field) {
                 $record->$field = empty($record->$field) ? null : url('myupload/claim/' . $record->$field);
             }
@@ -1033,6 +1060,7 @@ class MtImagesClaimApiController extends Controller
                 'dealer_code_cus' => $ctx->dealer_code,
                 'dealer_id_cus'   => $ctx->dealer_id,
                 'role_id'         => $ctx->role_id,
+                'party'           => $party,
                 'records'         => $records,
             ]),
         ]);
