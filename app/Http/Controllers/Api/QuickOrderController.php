@@ -866,11 +866,19 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
 
         foreach ($lines as $v) {
             $total_rs[] = $v->total_rs;
+            if($company_id == 387){
+                $cases = $v->quantity;
+                $pcs = $v->cases;
+            }else{
+                $cases = $v->cases;
+                $pcs = $v->quantity;
+            }
+
             $detailRows[] = [
-                'order_id' => $order_id, 'product_id' => $v->product_id, 'rate' => $v->rate, 'mrp' => $v->mrp, 'quantity' => $v->quantity, 'scheme_qty' => $v->scheme_qty, 'free_qty' => $v->free_qty, 'order_unit' => $v->order_unit, 'order_converstion_unit' => $v->order_converstion_unit, 'purchase_inv' => $v->purchase_inv, 'mfg_date' => $v->mfg_date, 'expiry_date' => $v->expiry_date, 'receive_date' => $v->receive_date, 'batch_no' => $v->batch_no, 'pr_rate' => $v->pr_rate, 'gst' => $v->gst, 'cases' => $v->cases, 'total_rs' => $v->total_rs, 'remarks' => $v->remarks, 'scheme_qty_with_free_qty' => $v->scheme_qty_with_free_qty, 't1_rate' => $v->t1_rate, 'atd_rate' => $v->atd_rate, 't1_rate_perc' => $v->t1_rate_perc,
+                'order_id' => $order_id, 'product_id' => $v->product_id, 'rate' => $v->rate, 'mrp' => $v->mrp, 'quantity' => $pcs, 'scheme_qty' => $v->scheme_qty, 'free_qty' => $v->free_qty, 'order_unit' => $v->order_unit, 'order_converstion_unit' => $v->order_converstion_unit, 'purchase_inv' => $v->purchase_inv, 'mfg_date' => $v->mfg_date, 'expiry_date' => $v->expiry_date, 'receive_date' => $v->receive_date, 'batch_no' => $v->batch_no, 'pr_rate' => $v->pr_rate, 'gst' => $v->gst, 'cases' => $cases, 'total_rs' => $v->total_rs, 'remarks' => $v->remarks, 'scheme_qty_with_free_qty' => $v->scheme_qty_with_free_qty, 't1_rate' => $v->t1_rate, 'atd_rate' => $v->atd_rate, 't1_rate_perc' => $v->t1_rate_perc,
             ];
             $poRows[] = [
-                'id' => $order_id, 'order_id' => $order_id, 'product_id' => $v->product_id, 'mrp' => $v->mrp, 'rate' => $v->rate, 'quantity' => $v->quantity, 'scheme_qty' => $v->scheme_qty, 'cases' => $v->cases, 'pcs' => $v->pcs ?? 0, 'pr_rate' => $v->pr_rate, 'company_id' => $company_id,
+                'id' => $order_id, 'order_id' => $order_id, 'product_id' => $v->product_id, 'mrp' => $v->mrp, 'rate' => $v->rate, 'quantity' => $pcs, 'scheme_qty' => $v->scheme_qty, 'cases' => $cases, 'pcs' => $v->pcs ?? 0, 'pr_rate' => $v->pr_rate, 'company_id' => $company_id,
             ];
         }
 
