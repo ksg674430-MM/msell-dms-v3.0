@@ -1696,12 +1696,12 @@ class VanReportController extends Controller
                 }
 
                 // 7. Company 309 credit_amount
-                if ($company === 309) {
-                    DB::table('user_sales_order')
-                        ->where('order_id', $orderId)
-                        ->update(['credit_amount' => $newDue]);
-                    \Log::info('[updateSale] Company 309 credit_amount updated', ['order_id' => $orderId, 'new_due' => $newDue]);
-                }
+                // if ($company === 309) {
+                //     DB::table('user_sales_order')
+                //         ->where('order_id', $orderId)
+                //         ->update(['credit_amount' => $newDue]);
+                //     \Log::info('[updateSale] Company 309 credit_amount updated', ['order_id' => $orderId, 'new_due' => $newDue]);
+                // }
 
                 // 8. After state
                 $afterOrder   = DB::table('user_sales_order')->where('order_id', $orderId)->first();
