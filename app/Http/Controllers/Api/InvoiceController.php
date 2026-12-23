@@ -85,6 +85,9 @@ class InvoiceController extends Controller
         $itemsMap   = $this->loadItems($invoiceIds, $stateId, $division);
         $claimMap   = $this->loadClaimStatus($invoiceIds, $dealerId, $companyId);
         $irnMap     = $invoiceIds ? DB::table('einvoice_api_logs')->whereIn('challan_id', $invoiceIds)->where('status', 1)->pluck('irn', 'challan_id') : collect();
+        $billed     = in_array($companyId, self::EDIT_DELETE_COMPANIES, true) ? app(InvoiceService::class)->distributorOrders($rows) : [];
+        $directTo   = array_filter(array_map(fn ($r) => (int) $r->ch_created_for_dealer_id > 0 ? 0 : ($billed[(string) $r->id]['buyer_id'] ?? 0), $rows));
+        $buyerNames = $directTo ? DB::table('dealer')->whereIn('id', array_unique($directTo))->pluck('name', 'id') : collect();
 
         $out = [];
         foreach ($rows as $r) {
@@ -92,6 +95,7 @@ class InvoiceController extends Controller
             $items = $itemsMap[$r->id] ?? [];
             $claim = $claimMap[$r->id] ?? null;
             $disc  = (float) ($r->discount_amt ?? 0);
+            $buyer = $billed[(string) $r->id]['buyer_id'] ?? (int) $r->ch_created_for_dealer_id;
 
             $out[] = [
                 'id'                => $r->id,
@@ -99,7 +103,7 @@ class InvoiceController extends Controller
                 'ch_date'           => $r->ch_date,
                 'created_date'      => $r->date_added,
                 'retailer_id'       => $r->ch_retailer_id,
-                'retailer_name'     => $r->retailer_name,
+                'retailer_name'     => $buyerNames[$buyer] ?? $r->retailer_name,
                 'retailer_address'  => $r->retailer_address,
                 'retailer_contact'  => $r->landline ?: $r->other_numbers,
                 'retailer_gst'      => $r->tin_no,
@@ -116,7 +120,8 @@ class InvoiceController extends Controller
                 'amount'            => (float) $r->amount,
                 'items'             => $items,
                 'claim_exists'      => $claim !== null,
-                'billed_to_distributor' => (int) $r->ch_created_for_dealer_id > 0,
+                'billed_to_distributor' => $buyer > 0,
+                'received_by_distributor' => $billed[(string) $r->id]['received'] ?? false,
                 'claim_status'      => $claim->claim_status ?? 0,
                 'claim_id'          => $claim->id ?? null,
                 'irn'               => $irnMap[$r->id] ?? null,
@@ -143,6 +148,12 @@ class InvoiceController extends Controller
         $dealerId  = (int) $user->dealer_id;
         $companyId = (int) ($user->company_id ?? 0);
 
+        $invoice = DB::selectOne(
+            "SELECT id, ch_no, ch_retailer_id, ch_created_for_dealer_id FROM challan_order WHERE id = ? AND ch_dealer_id = ? LIMIT 1",
+            [$id, $dealerId]
+        );
+        $buyerId = $invoice ? app(InvoiceService::class)->distributorOrder($invoice)['buyer_id'] : 0;
+
         $header = DB::selectOne(
             "SELECT co.*,
                     COALESCE(r.name, bd.name) AS retailer_name, COALESCE(r.address, bd.address) AS retailer_address,
@@ -165,24 +176,22 @@ class InvoiceController extends Controller
                     l7.name          AS beat_name,
                     p.first_name, p.middle_name, p.last_name
                FROM challan_order co
-               LEFT JOIN retailer   r  ON r.id  = co.ch_retailer_id
-               LEFT JOIN dealer     bd ON bd.id = co.ch_created_for_dealer_id
+               LEFT JOIN retailer   r  ON r.id  = co.ch_retailer_id AND ? = 0
+               LEFT JOIN dealer     bd ON bd.id = ?
                LEFT JOIN dealer     d  ON d.id  = co.ch_dealer_id
                LEFT JOIN location_5 l5 ON l5.id = d.town_id
                LEFT JOIN location_7 l7 ON l7.id = r.location_id
                LEFT JOIN person     p  ON p.id  = co.ch_user_id
               WHERE co.id = ? AND co.ch_dealer_id = ?
               LIMIT 1",
-            [$id, $dealerId]
+            [$buyerId, $buyerId, $id, $dealerId]
         );
 
         if (!$header) {
             return response()->json(['status' => false, 'message' => 'Invoice not found.'], 404);
         }
 
-        $st = (int) $header->ch_created_for_dealer_id > 0
-            ? (int) ($companyId === 213 || ((int) $header->dealer_state_id > 0 && (int) $header->dealer_state_id === (int) $header->retailer_state_id))
-            : (GstState::same($companyId, (int) $user->state_id, (int) $header->ch_retailer_id) ? 1 : 0);
+        $st = (int) $this->sameState($user, $dealerId, $buyerId, (int) $header->ch_retailer_id);
 
         // ITEMS — catalog_product se naam/hsn/gst lo (catalog_view me sirf 21 rows thi)
         $items = DB::select(
@@ -259,6 +268,7 @@ class InvoiceController extends Controller
                 'qr' => $irnLog->qr_text ? 'data:image/svg+xml;base64,' . base64_encode((string) QrCode::format('svg')->size(160)->margin(0)->generate($irnLog->qr_text)) : null,
             ] : null,
             'lock'   => app(InvoiceService::class)->reason((string) $header->id, $dealerId),
+            'billed_to_distributor' => $buyerId > 0,
 
             'st'     => $st,
             'seller' => [
@@ -298,6 +308,7 @@ class InvoiceController extends Controller
         if ($lock = app(InvoiceService::class)->reason((string) $invoice->id, $dealerId)) {
             return response()->json(['status' => false, 'message' => $lock], 409);
         }
+        ['buyer_id' => $buyerId, 'order' => $order] = app(InvoiceService::class)->distributorOrder($invoice);
 
         $validated = $request->validate([
             'ch_date'            => 'sometimes|date',
@@ -323,11 +334,17 @@ class InvoiceController extends Controller
             'items.*.mfg_date'   => 'nullable|string|max:20',
         ]);
 
+        if ($buyerId) {
+            unset($validated['retailer_id'], $validated['discount_per']);
+        }
+
         try {
         $companyId = (int) $user->company_id;
-        $sameState = GstState::same($companyId, (int) $user->state_id, (int) ($validated['retailer_id'] ?? $invoice->ch_retailer_id));
-        DB::transaction(function () use ($id, $invoice, $validated, $dealerId, $companyId, $sameState, $user) {
+        $sameState = $this->sameState($user, $dealerId, $buyerId, (int) ($validated['retailer_id'] ?? $invoice->ch_retailer_id));
+        DB::transaction(function () use ($id, $invoice, $validated, $dealerId, $companyId, $sameState, $user, $buyerId, $order) {
             $before = $this->snapshot($id, $dealerId);
+            $locked = $order ? app(InvoiceService::class)->lockDistributorOrder($order) : null;
+            if ($locked) $before['distributor_order'] = $locked;
 
             $oldItems = DB::select(
                 "SELECT product_id, qty, free_qty, batch_no, mfg_date, mrp, tax, old_rate, order_id
@@ -337,7 +354,7 @@ class InvoiceController extends Controller
 
             $orderOf = [];
             foreach ($oldItems as $o) {
-                if ((string) $o->order_id !== '') $orderOf[(int) $o->product_id] = (string) $o->order_id;
+                if (!empty($o->order_id)) $orderOf[(int) $o->product_id] = (string) $o->order_id;
             }
             $orderIds     = array_values(array_unique($orderOf));
             $defaultOrder = count($orderIds) === 1 ? $orderIds[0] : '';
@@ -448,10 +465,10 @@ class InvoiceController extends Controller
             app(StockService::class)->sync($dealerId, $oldItems, $stockLines);
 
             $invoiceService = app(InvoiceService::class);
-            $invoiceService->reopenSalesOrders($oldItems, $dealerId);
+            if (!$buyerId) $invoiceService->reopenSalesOrders($oldItems, $dealerId);
             $invoicedByOrder = [];
             foreach ($lines as $l) {
-                if ($l['order_id'] !== '') {
+                if (!$buyerId && $l['order_id'] !== '') {
                     $invoicedByOrder[$l['order_id']][$l['product_id']] = ($invoicedByOrder[$l['order_id']][$l['product_id']] ?? 0) + (float) $l['qty'];
                 }
             }
@@ -461,7 +478,8 @@ class InvoiceController extends Controller
 
             DB::table('challan_order_details')->where('ch_id', $id)->delete();
             DB::table('challan_order_details')->insert($lines);
-            $invoiceService->syncFulfillment(array_merge(array_column($oldItems, 'order_id'), array_column($lines, 'order_id')));
+            if (!$buyerId) $invoiceService->syncFulfillment(array_merge(array_column($oldItems, 'order_id'), array_column($lines, 'order_id')));
+            if ($locked) $invoiceService->rewriteDistributorOrder($locked, $invoice, $lines, (string) ($validated['ch_date'] ?? $invoice->ch_date), $sameState);
 
             $subTotal    = round($totalTaxable + $totalVat, 2);
             $discountPer = (float) ($validated['discount_per'] ?? $invoice->discount_per ?? 0);
@@ -474,7 +492,7 @@ class InvoiceController extends Controller
                 'discount'     => number_format($discountAmt, 2, '.', ''),
                 'amount'       => number_format($grandTotal, 2, '.', ''),
                 'remaining'    => number_format($grandTotal, 2, '.', ''),
-                'amount_round' => number_format($grandTotal, 2, '.', ''),
+                'amount_round' => number_format(round($grandTotal), 2, '.', ''),
             ];
             if (isset($validated['ch_date']))           $headerUpdate['ch_date']        = $validated['ch_date'];
             if (isset($validated['retailer_id']))       $headerUpdate['ch_retailer_id'] = (string) $validated['retailer_id'];
@@ -511,7 +529,7 @@ class InvoiceController extends Controller
         $dealerId = (int) $user->dealer_id;
 
         $invoice = DB::selectOne(
-            "SELECT id, ch_no, company_id, ch_dealer_id, ch_created_for_dealer_id, dispatch_status,
+            "SELECT id, ch_no, company_id, ch_dealer_id, ch_retailer_id, ch_created_for_dealer_id, dispatch_status,
                     payment_status, isclaim, crdr_status, remark
                FROM challan_order
               WHERE id = ? AND ch_dealer_id = ?
@@ -522,16 +540,17 @@ class InvoiceController extends Controller
         if (!$invoice) {
             return response()->json(['status' => false, 'message' => 'Invoice not found.'], 404);
         }
-        if ($lock = app(InvoiceService::class)->reason((string) $invoice->id, $dealerId, true)) {
+        if ($lock = app(InvoiceService::class)->reason((string) $invoice->id, $dealerId)) {
             return response()->json(['status' => false, 'message' => $lock], 409);
         }
-        $distributorId = (int) $invoice->ch_created_for_dealer_id;
+        ['buyer_id' => $buyerId, 'order' => $order] = app(InvoiceService::class)->distributorOrder($invoice);
 
         try {
-        DB::transaction(function () use ($id, $invoice, $user, $reason, $dealerId, $distributorId) {
+        DB::transaction(function () use ($id, $invoice, $user, $reason, $dealerId, $buyerId, $order) {
+            $this->snapshot($id, $dealerId);
 
-            $sfaLines = $distributorId ? [] : DB::select("SELECT order_id, product_id, qty FROM challan_order_details WHERE ch_id = ?", [$id]);
-            if ($distributorId) app(InvoiceService::class)->reopenDistributorOrder((string) $id, $distributorId);
+            $sfaLines = $buyerId ? [] : DB::select("SELECT order_id, product_id, qty FROM challan_order_details WHERE ch_id = ?", [$id]);
+            if ($buyerId) app(InvoiceService::class)->reopenDistributorOrder($invoice, $order ? app(InvoiceService::class)->lockDistributorOrder($order) : null);
             app(InvoiceService::class)->reopenSalesOrders($sfaLines, $dealerId);
             app(StockService::class)->sync(
                 $dealerId,
@@ -584,7 +603,7 @@ class InvoiceController extends Controller
         }
 
         $invoice = DB::selectOne(
-            "SELECT id, ch_no, company_id, dispatch_status, payment_status, isclaim, remark
+            "SELECT id, ch_no, company_id, ch_retailer_id, ch_created_for_dealer_id, dispatch_status, payment_status, isclaim, remark
                FROM challan_order
               WHERE id = ? AND ch_dealer_id = ?
               LIMIT 1",
@@ -611,12 +630,16 @@ class InvoiceController extends Controller
         if ($lock = app(InvoiceService::class)->reason((string) $invoice->id, $dealerId)) {
             return response()->json(['status' => false, 'message' => $lock], 409);
         }
+        ['buyer_id' => $buyerId, 'order' => $order] = app(InvoiceService::class)->distributorOrder($invoice);
 
         try {
-        DB::transaction(function () use ($id, $invoice, $user, $dealerId) {
+        DB::transaction(function () use ($id, $invoice, $user, $dealerId, $buyerId, $order) {
             $before = $this->snapshot($id, $dealerId);
+            $locked = $order ? app(InvoiceService::class)->lockDistributorOrder($order) : null;
+            if ($locked) $before['distributor_order'] = $locked;
 
-            $sfaLines = DB::select("SELECT order_id, product_id, qty FROM challan_order_details WHERE ch_id = ?", [$id]);
+            $sfaLines = $buyerId ? [] : DB::select("SELECT order_id, product_id, qty FROM challan_order_details WHERE ch_id = ?", [$id]);
+            if ($buyerId) app(InvoiceService::class)->reopenDistributorOrder($invoice, $locked);
             app(InvoiceService::class)->reopenSalesOrders($sfaLines, $dealerId);
             app(StockService::class)->sync(
                 $dealerId,
@@ -662,6 +685,15 @@ class InvoiceController extends Controller
     }
 
     /* ================= helpers ================= */
+
+    private function sameState(object $user, int $dealerId, int $buyerId, int $retailerId): bool
+    {
+        $companyId = (int) $user->company_id;
+        if (!$buyerId || $companyId === 213) return GstState::same($companyId, (int) $user->state_id, $retailerId);
+
+        $states = DB::table('dealer')->whereIn('id', [$dealerId, $buyerId])->pluck('state_id', 'id');
+        return (int) ($states[$dealerId] ?? 0) > 0 && (int) $states[$dealerId] === (int) ($states[$buyerId] ?? 0);
+    }
 
     private function editDeleteDenied(object $user): ?JsonResponse
     {

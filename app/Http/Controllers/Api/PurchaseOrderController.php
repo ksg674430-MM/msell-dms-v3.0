@@ -415,7 +415,7 @@ class PurchaseOrderController extends Controller
 
         foreach ($validated['items'] as $row) {
             if (!$details->has($row['detail_auto'])) {
-                return response()->json(['status' => false, 'message' => 'Order line not found.'], 422);
+                return response()->json(['status' => false, 'message' => 'This invoice was changed by the super stockist. Reload and try again.'], 422);
             }
             if ($erpBilled && !(int) $details[$row['detail_auto']]->billed && (float) $row['qty'] + (float) ($row['free_qty'] ?? 0) > 0) {
                 return response()->json(['status' => false, 'message' => 'A product that was not billed on this invoice cannot be received.'], 422);
@@ -436,6 +436,9 @@ class PurchaseOrderController extends Controller
                 [(int) $po->auto]
             )) {
                 throw new \RuntimeException('This invoice was cancelled or already received. Reload and try again.');
+            }
+            if (DB::table('purchase_order_details')->where('order_id', (string) $po->id)->whereIn('auto', $details->keys())->lockForUpdate()->count() !== $details->count()) {
+                throw new \RuntimeException('This invoice was changed by the super stockist. Reload and try again.');
             }
             $today = now()->format('Y-m-d');
 
