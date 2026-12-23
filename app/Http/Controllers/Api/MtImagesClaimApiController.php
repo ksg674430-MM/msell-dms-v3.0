@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Storage;
@@ -15,6 +16,14 @@ use PDF;
 class MtImagesClaimApiController extends Controller
 {
     private const SAMPLING_MAX_IMAGES = 17;
+
+    private const SAMPLING_CLAIM_IMAGES = [
+        'letter_head'   => 'Letter Head',
+        'contract_form' => 'Contract Form',
+        'other_image_1' => 'Other Image 1',
+        'other_image_2' => 'Other Image 2',
+        'other_image_3' => 'Other Image 3',
+    ];
 
     /* ------------------------------------------------------------------ */
     /*  Context helpers                                                    */
@@ -832,10 +841,12 @@ class MtImagesClaimApiController extends Controller
 
         $itemCodes = (array) $request->input('item_code');
         $rules = [
-            'retailer_id' => ['required', Rule::exists('retailer', 'id')->where('company_id', $ctx->company_id)],
-            'item_code'   => 'required|array|min:1',
-        ];
-        $names = ['retailer_id' => 'retailer'];
+            'retailer_id'   => ['required', Rule::exists('retailer', 'id')->where('company_id', $ctx->company_id)],
+            'item_code'     => 'required|array|min:1',
+            'sampling_date' => 'nullable|date_format:Y-m-d',
+            'image_count'   => 'nullable|integer',
+        ] + array_fill_keys(array_keys(self::SAMPLING_CLAIM_IMAGES), 'nullable|file|image|max:10240');
+        $names = ['retailer_id' => 'retailer', 'sampling_date' => 'date'] + self::SAMPLING_CLAIM_IMAGES;
         foreach (array_keys($itemCodes) as $i => $key) {
             $row = 'Item ' . ($i + 1);
             $rules["item_code.$key"]          = 'required|integer|distinct';
@@ -860,6 +871,11 @@ class MtImagesClaimApiController extends Controller
             ];
         }
         Validator::make($request->all(), $rules, [], $names)->validate();
+        abort_if(
+            $request->filled('image_count') && count(Arr::flatten($request->allFiles())) !== (int) $request->input('image_count'),
+            422,
+            'Some images did not reach the server. Please upload fewer images and try again.'
+        );
 
         $retailerInBeat = DB::table('retailer')
             ->join('dealer_location_rate_list as dlr', 'dlr.location_id', '=', 'retailer.location_id')
@@ -921,13 +937,24 @@ class MtImagesClaimApiController extends Controller
         $uploadedAll = [];
         DB::beginTransaction();
         try {
-            $samplingId = DB::table('samplingclaim')->insertGetId([
-                'order_id'     => $orderId,
-                'company_id'   => $dealerData->company_id,
-                'dealer_id'    => $ctx->dealer_id,
-                'retailer_id'  => $request->input('retailer_id'),
-                'claim_amount' => $totalClaim,
-                'date_time'    => $now,
+            $claimImages = [];
+            foreach (array_keys(self::SAMPLING_CLAIM_IMAGES) as $field) {
+                if (!$request->hasFile($field)) continue;
+                $file = $request->file($field);
+                $name = "samplingclaim_{$field}_" . $now->format('YmdHis') . '_' . Str::uuid() . '.' . $file->extension();
+                $file->move(public_path('myupload/claim'), $name);
+                $moved[] = public_path('myupload/claim/' . $name);
+                $claimImages[$field] = $name;
+            }
+
+            $samplingId = DB::table('samplingclaim')->insertGetId($claimImages + [
+                'order_id'      => $orderId,
+                'company_id'    => $dealerData->company_id,
+                'dealer_id'     => $ctx->dealer_id,
+                'retailer_id'   => $request->input('retailer_id'),
+                'claim_amount'  => $totalClaim,
+                'sampling_date' => $request->input('sampling_date'),
+                'date_time'     => $now,
             ]);
 
             foreach ($rows as $key => $temp) {
@@ -993,6 +1020,11 @@ class MtImagesClaimApiController extends Controller
         }
 
         $records = $q->orderBy('samplingclaim.date_time', 'DESC')->get();
+        foreach ($records as $record) {
+            foreach (array_keys(self::SAMPLING_CLAIM_IMAGES) as $field) {
+                $record->$field = empty($record->$field) ? null : url('myupload/claim/' . $record->$field);
+            }
+        }
 
         return response()->json([
             'code'    => 200,
