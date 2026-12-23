@@ -49,9 +49,18 @@ trait ReportFilterTrait
         ]);
     }
 
-    protected function fail(string $reason, int $code = 422)
+    protected function fail(string $reason, int $code = 422, array $extra = [])
     {
-        return response()->json(['status' => false, 'myreason' => $reason], $code);
+        return response()->json(array_merge([
+            'status' => false,
+            'code' => $extra['code'] ?? 'VALIDATION_ERROR',
+            'message' => $extra['message'] ?? $reason,
+            'myreason' => $reason,
+            'reason' => $extra['reason'] ?? $reason,
+            'how_to_fix' => $extra['how_to_fix'] ?? null,
+            'field' => $extra['field'] ?? null,
+            'details' => $extra['details'] ?? null,
+        ], $extra), $code);
     }
 
     /** Ensure column exists in whitelist — prevents SQL injection on sort. */

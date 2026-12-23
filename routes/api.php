@@ -562,6 +562,7 @@ Route::prefix('reports')->group(function () {
     Route::get('/van/sales',                     [VanReportController::class, 'vanSales']);
     Route::get('/van/retailer-ledger',           [VanReportController::class, 'retailerLedger']);
     Route::get('/van/retailer-wise-sales',       [VanReportController::class, 'retailerWiseSales']);
+    Route::get('/van/retailer-wise-sales/product-rate', [VanReportController::class, 'productRate']);
     Route::put('/van/retailer-wise-sales/{orderId}', [VanReportController::class, 'updateRetailerWiseSale']);
     Route::get('/van/retailer-wise-sales/{orderId}/edit-data', [VanReportController::class, 'retailerWiseSaleEditData']);
     Route::post('/van/retailer-wise-sales/{orderId}/revert', [VanReportController::class, 'revertRetailerWiseSale']);
