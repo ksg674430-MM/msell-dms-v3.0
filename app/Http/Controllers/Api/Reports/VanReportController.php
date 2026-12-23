@@ -766,46 +766,84 @@ class VanReportController extends Controller
 
         $searched = [];
 
-        // 1. Dealer-assigned template: product_rate_list_template where template_type = dealer.template_id
+        // 1. Dealer-assigned template: exact SFA query structure
+        // prlt.product_id = cp.id, d.template_id = prlt.template_type, catalog_0/1/2 status filters
         if ($templateId > 0) {
-            $rate = DB::table('product_rate_list_template as prl')
-                ->join('catalog_product as cp', 'cp.id', '=', 'prl.product_id')
-                ->where('prl.template_type', $templateId)
-                ->where('prl.product_id', $productId)
-                ->where('cp.company_id', $companyId)
-                ->where('cp.status', 1)
-                ->orderByRaw('prl.status = 1 DESC, prl.id DESC')
-                ->select('prl.*')
-                ->first();
-            $searched[] = ['table' => 'product_rate_list_template', 'template_type' => $templateId];
-            if ($rate) {
-                return ['found' => true, 'source' => 'dealer_template', 'rate' => $rate, 'template_id' => $templateId, 'state_id' => $stateId, 'searched' => $searched];
+            try {
+                $rate = DB::table('product_rate_list_template as prlt')
+                    ->join('catalog_product as cp', 'cp.id', '=', 'prlt.product_id')
+                    ->join('dealer as d', 'd.template_id', '=', 'prlt.template_type')
+                    ->join('catalog_2 as c2', 'c2.id', '=', 'cp.catalog_id')
+                    ->join('catalog_1 as c1', 'c1.id', '=', 'c2.catalog_1_id')
+                    ->join('catalog_0 as c0', 'c0.id', '=', 'c1.catalog_0_id')
+                    ->where('c1.status', 1)
+                    ->where('c2.status', 1)
+                    ->where('cp.status', 1)
+                    ->where('cp.id', $productId)
+                    ->where('d.id', $dealerId)
+                    ->where('cp.company_id', $companyId)
+                    ->groupBy('prlt.template_type', 'prlt.product_id')
+                    ->orderBy('cp.product_sequence', 'ASC')
+                    ->select('prlt.*')
+                    ->first();
+                $searched[] = ['table' => 'product_rate_list_template', 'template_type' => $templateId, 'dealer_id' => $dealerId];
+                if ($rate) {
+                    return ['found' => true, 'source' => 'dealer_template', 'rate' => $rate, 'template_id' => $templateId, 'state_id' => $stateId, 'searched' => $searched];
+                }
+            } catch (\Exception $e) {
+                \Log::warning('Dealer template rate query failed', [
+                    'dealer_id' => $dealerId,
+                    'template_id' => $templateId,
+                    'product_id' => $productId,
+                    'error' => $e->getMessage(),
+                ]);
             }
         }
 
         // 2. State-wise fallback: product_rate_list where state_id = dealer's state
         if ($stateId > 0) {
-            $rate = DB::table('product_rate_list as prl')
-                ->where('prl.state_id', $stateId)
-                ->where('prl.product_id', $productId)
-                ->orderByRaw('prl.status = 1 DESC, prl.id DESC')
-                ->select('prl.*')
-                ->first();
-            $searched[] = ['table' => 'product_rate_list', 'state_id' => $stateId];
-            if ($rate) {
-                return ['found' => true, 'source' => 'state_fallback', 'rate' => $rate, 'template_id' => $templateId, 'state_id' => $stateId, 'searched' => $searched];
+            try {
+                $query = DB::table('product_rate_list as prl')
+                    ->where('prl.state_id', $stateId)
+                    ->where('prl.product_id', $productId)
+                    ->select('prl.*');
+                if (Schema::hasColumn('product_rate_list', 'status') && Schema::hasColumn('product_rate_list', 'id')) {
+                    $query->orderByRaw('prl.status = 1 DESC, prl.id DESC');
+                }
+                $rate = $query->first();
+                $searched[] = ['table' => 'product_rate_list', 'state_id' => $stateId];
+                if ($rate) {
+                    return ['found' => true, 'source' => 'state_fallback', 'rate' => $rate, 'template_id' => $templateId, 'state_id' => $stateId, 'searched' => $searched];
+                }
+            } catch (\Exception $e) {
+                \Log::warning('State fallback rate query failed', [
+                    'dealer_id' => $dealerId,
+                    'state_id' => $stateId,
+                    'product_id' => $productId,
+                    'error' => $e->getMessage(),
+                ]);
             }
         }
 
         // 3. Global fallback: product_rate_list without state filter
-        $rate = DB::table('product_rate_list as prl')
-            ->where('prl.product_id', $productId)
-            ->orderByRaw('prl.status = 1 DESC, prl.id DESC')
-            ->select('prl.*')
-            ->first();
-        $searched[] = ['table' => 'product_rate_list', 'state_id' => null];
-        if ($rate) {
-            return ['found' => true, 'source' => 'global_fallback', 'rate' => $rate, 'template_id' => $templateId, 'state_id' => $stateId, 'searched' => $searched];
+        try {
+            $query = DB::table('product_rate_list as prl')
+                ->where('prl.product_id', $productId)
+                ->select('prl.*');
+            if (Schema::hasColumn('product_rate_list', 'status') && Schema::hasColumn('product_rate_list', 'id')) {
+                $query->orderByRaw('prl.status = 1 DESC, prl.id DESC');
+            }
+            $rate = $query->first();
+            $searched[] = ['table' => 'product_rate_list', 'state_id' => null];
+            if ($rate) {
+                return ['found' => true, 'source' => 'global_fallback', 'rate' => $rate, 'template_id' => $templateId, 'state_id' => $stateId, 'searched' => $searched];
+            }
+        } catch (\Exception $e) {
+            \Log::warning('Global fallback rate query failed', [
+                'dealer_id' => $dealerId,
+                'product_id' => $productId,
+                'error' => $e->getMessage(),
+            ]);
         }
 
         return ['found' => false, 'source' => null, 'rate' => null, 'template_id' => $templateId > 0 ? $templateId : null, 'state_id' => $stateId > 0 ? $stateId : null, 'searched' => $searched];

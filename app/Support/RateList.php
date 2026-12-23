@@ -4,6 +4,7 @@ namespace App\Support;
 
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class RateList
 {
@@ -39,12 +40,17 @@ class RateList
 
     private function query(string $table, array $productIds)
     {
-        return DB::table("{$table} as prl")
+        $query = DB::table("{$table} as prl")
             ->join('catalog_product as cp', 'cp.id', '=', 'prl.product_id')
             ->where('cp.company_id', $this->companyId)
             ->whereIn('prl.product_id', $productIds)
-            ->orderByRaw('prl.status = 1 DESC, prl.id DESC')
             ->select('prl.*');
+
+        if (Schema::hasColumn($table, 'status') && Schema::hasColumn($table, 'id')) {
+            $query->orderByRaw('prl.status = 1 DESC, prl.id DESC');
+        }
+
+        return $query;
     }
 
     private function pick($query): Collection
