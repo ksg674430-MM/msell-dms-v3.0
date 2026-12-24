@@ -870,8 +870,8 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
             //     $cases = $v->quantity;
             //     $pcs = $v->cases;
             // }else{
-            //     $cases = $v->cases;
-            //     $pcs = $v->quantity;
+                $cases = $v->cases;
+                $pcs = $v->quantity;
             // }
 
             $detailRows[] = [
