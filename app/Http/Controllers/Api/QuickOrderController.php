@@ -960,13 +960,13 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
         foreach ($lines as $v) {
             $total_rs[] = $v->total_rs;
 
-            // if($company_id == 387){
-            //     $cases = $v->quantity;
-            //     $pcs = $v->cases;
-            // }else{
+            if($company_id == 387){
+                $cases = $v->quantity;
+                $pcs = $v->cases;
+            }else{
                 $cases = $v->cases;
                 $pcs   = $v->quantity;
-            // }
+            }
 
             $detailRows[] = [
                 'order_id' => $order_id, 'product_id' => $v->product_id, 'rate' => $v->rate, 'mrp' => $v->mrp,
