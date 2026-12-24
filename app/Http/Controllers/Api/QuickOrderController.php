@@ -987,7 +987,7 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
             $poRows[] = [
                 'id' => $order_id, 'order_id' => $order_id, 'product_id' => $v->product_id, 'mrp' => $v->mrp,
                 'rate' => $rate, 'quantity' => $pcs, 'scheme_qty' => $v->scheme_qty,
-                'cases' => $cases, 'pcs' => $v->pcs ?? 0, 'pr_rate' => $v->case_rate, 'company_id' => $company_id,
+                'cases' => $cases, 'pcs' => $v->pcs ?? 0, 'pr_rate' => $case_rate, 'company_id' => $company_id,
             ];
         }
 
