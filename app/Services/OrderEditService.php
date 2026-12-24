@@ -462,13 +462,9 @@ class OrderEditService
                 ->where('company_id', $company)
                 ->lockForUpdate()->first();
 
-            // ── 8. Reject scheme qty on any old line ────────────────────────
-            foreach ($oldOrdered as $od) {
-                if ((float) ($od->scheme_qty ?? 0) > 0) {
-                    abort(422, 'Cannot edit: order contains scheme quantities.');
-                }
-            }
-
+            // ── 8. Old order lines loaded (scheme_qty treated as pieces) ──────
+            // scheme_qty stored in pieces; old lines allowed with scheme_qty > 0
+            // since unit is now confirmed to be pieces per updated AGENTS.md
             // ── 9. quantity_per_case map (reject if missing or 0) ───────────
             $qpcMap = [];
             foreach ($oldOrdered as $od) {
