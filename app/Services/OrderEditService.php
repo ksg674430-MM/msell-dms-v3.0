@@ -175,9 +175,20 @@ class OrderEditService
             $paymentChanged = $paymentResult['changed'] ?? false;
 
             // ── 10. audit ─────────────────────────────────────────────────
+            $beforeDetails = array_values(array_map(function ($od) {
+                return [
+                    'product_id' => $od->product_id,
+                    'quantity' => $od->ordered_qty,
+                    'case_quantity' => $od->ordered_cases,
+                    'scheme_qty' => $od->scheme_qty,
+                    'rate' => $od->rate,
+                    'case_rate' => $od->case_rate,
+                ];
+            }, $ordered->all()));
+
             $before = [
                 'order' => (array) $order,
-                'details' => array_values($ordered->all()),
+                'details' => $beforeDetails,
                 'fulfilment' => array_values($current->all()),
                 'stock' => [],
                 'payment' => $paymentResult['before'] ?? null,
@@ -537,8 +548,8 @@ class OrderEditService
             // ── 11. Old net value ───────────────────────────────────────────
             $oldNet = 0.0;
             foreach ($oldOrdered as $od) {
-                $oldNet += (float) $od->quantity * (float) ($od->rate ?? 0)
-                    + (float) ($od->case_quantity ?? 0) * (float) ($od->case_rate ?? 0);
+                $oldNet += (float) ($od->ordered_qty ?? 0) * (float) ($od->rate ?? 0)
+                    + (float) ($od->ordered_cases ?? 0) * (float) ($od->case_rate ?? 0);
             }
 
             // ── 12. Stock: used = case_quantity + quantity/qpc + scheme_qty ─
@@ -547,7 +558,7 @@ class OrderEditService
             $newCasesMap = [];
             foreach ($oldOrdered as $pid => $od) {
                 $qpc   = $qpcMap[$pid];
-                $oldUsed = (float) ($od->case_quantity ?? 0) + ((float) $od->quantity + (float) ($od->scheme_qty ?? 0)) / $qpc;
+                $oldUsed = (float) ($od->ordered_cases ?? 0) + ((float) ($od->ordered_qty ?? 0) + (float) ($od->scheme_qty ?? 0)) / $qpc;
                 $newUsed = isset($newLines[$pid])
                     ? (float) ($newLines[$pid]['case_quantity']) + ((float) ($newLines[$pid]['quantity']) + (float) ($newLines[$pid]['scheme_qty'])) / $qpc
                     : 0.0;
@@ -731,10 +742,21 @@ class OrderEditService
             // ── 20. Audit ───────────────────────────────────────────────────
             $afterPayment = $vspd ? (array) DB::table('van_sale_payment_details')->where('id', $vspd->id)->first() : null;
 
+            $beforeDetails = array_values(array_map(function ($od) {
+                return [
+                    'product_id' => $od->product_id,
+                    'quantity' => $od->ordered_qty,
+                    'case_quantity' => $od->ordered_cases,
+                    'scheme_qty' => $od->scheme_qty,
+                    'rate' => $od->rate,
+                    'case_rate' => $od->case_rate,
+                ];
+            }, $oldOrdered->all()));
+
             $before = [
                 'order' => (array) $order,
                 'load' => (array) $load,
-                'details' => array_values($oldOrdered->all()),
+                'details' => $beforeDetails,
                 'fulfilment' => array_values($currentFulfilment->all()),
                 'stock' => array_values($stockChanges),
                 'payment' => $paymentResult['before'] ?? null,
@@ -782,8 +804,8 @@ class OrderEditService
             foreach ($oldOrdered as $pid => $od) {
                 $nl = $newLines[$pid] ?? null;
                 $fields = [
-                    'quantity' => [(float) $od->quantity, $nl ? (float) $nl['quantity'] : null],
-                    'case_quantity' => [(float) ($od->case_quantity ?? 0), $nl ? (float) $nl['case_quantity'] : null],
+                    'quantity' => [(float) ($od->ordered_qty ?? 0), $nl ? (float) $nl['quantity'] : null],
+                    'case_quantity' => [(float) ($od->ordered_cases ?? 0), $nl ? (float) $nl['case_quantity'] : null],
                     'scheme_qty' => [(float) ($od->scheme_qty ?? 0), $nl ? (float) $nl['scheme_qty'] : null],
                     'rate' => [(float) ($od->rate ?? 0), $nl ? (float) $nl['rate'] : null],
                     'case_rate' => [(float) ($od->case_rate ?? 0), $nl ? (float) $nl['case_rate'] : null],
