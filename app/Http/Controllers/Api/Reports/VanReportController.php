@@ -1374,6 +1374,16 @@ class VanReportController extends Controller
             }
         }
 
+        // ── Retailer options for dropdown ─────────────────────────────────
+        $retailers = DB::table('retailer')
+            ->join('dealer_location_rate_list', 'dealer_location_rate_list.location_id', '=', 'retailer.location_id')
+            ->where('dealer_location_rate_list.dealer_id', $dealer)
+            ->where('retailer.company_id', $company)
+            ->select('retailer.id', 'retailer.name')
+            ->groupBy('retailer.id', 'retailer.name')
+            ->orderBy('retailer.name')
+            ->get();
+
         return $this->ok([
             'order_id' => $orderId,
             'order_type' => $orderType,
@@ -1383,6 +1393,7 @@ class VanReportController extends Controller
             'sfa_reason' => $sfaReason,
             'van_editable' => $vanEditable,
             'van_reason' => $vanReason,
+            'van_retailers' => $retailers,
             'van_product_lines' => $vanProductLines,
             'payment' => $amounts,
             'product_lines' => $productLines,
