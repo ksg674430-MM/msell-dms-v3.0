@@ -841,75 +841,326 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
 
     public function storeFinal(Request $request)
     {
+        // ============================================================
+        // [STORE_FINAL] 1. Request entry
+        // ============================================================
+        Log::info('[STORE_FINAL] Request received', [
+            'all_input'          => $request->all(),
+            'has_order_id_use'   => $request->has('order_id_for_use'),
+            'order_id_for_use'   => $request->order_id_for_use,
+            'order_date_input'   => $request->order_date,
+            'user_id'            => Auth::id(),
+        ]);
+
         $ctx = $this->context($request);
+
+        // ============================================================
+        // [STORE_FINAL] 2. Context resolved
+        // ============================================================
+        Log::info('[STORE_FINAL] Context resolved', [
+            'ctx'          => $ctx,
+            'is_legacy'    => $this->isLegacy($ctx),
+        ]);
+
         if ($this->isLegacy($ctx)) {
+            Log::info('[STORE_FINAL] Routing to legacy path', ['ctx' => $ctx]);
             return $this->legacyStoreFinal($request, $ctx);
         }
 
-        $auth_id = $ctx['dealer_id']; $company_id = $ctx['company_id']; $role_id = $ctx['role_id']; $csa_id = $ctx['csa_id'];
+        $auth_id    = $ctx['dealer_id'];
+        $company_id = $ctx['company_id'];
+        $role_id    = $ctx['role_id'];
+        $csa_id     = $ctx['csa_id'];
         $order_id_for_use = $request->order_id_for_use;
+
+        // ============================================================
+        // [STORE_FINAL] 3. Cart head lookup
+        // ============================================================
         $head = DB::table('demand_order_cart')->where('id', $order_id_for_use)->first();
 
+        Log::info('[STORE_FINAL] Cart head lookup', [
+            'order_id_for_use' => $order_id_for_use,
+            'head_found'       => !empty($head),
+            'head'             => $head,
+        ]);
+
         if (!$head || $this->allowedDealerId($ctx, $head->dealer_id) !== (int) $head->dealer_id) {
+            Log::warning('[STORE_FINAL] Cart not found / dealer mismatch — 404', [
+                'order_id_for_use'   => $order_id_for_use,
+                'head_exists'        => !empty($head),
+                'head_dealer_id'     => $head->dealer_id ?? null,
+                'allowed_dealer_id'  => $head ? $this->allowedDealerId($ctx, $head->dealer_id) : null,
+                'ctx_dealer_id'      => $auth_id,
+            ]);
             return response()->json(['status' => false, 'message' => 'Cart not found'], 404);
         }
 
         $order_date = date('Y-m-d', strtotime($request->order_date ?: $head->order_date));
-        $lines = DB::table('demand_order_details_cart')->join('demand_order_cart', 'demand_order_cart.order_id', '=', 'demand_order_details_cart.order_id')->select('demand_order_details_cart.*')->where('demand_order_cart.id', $order_id_for_use)->groupBy('demand_order_details_cart.id')->get();
+
+        // ============================================================
+        // [STORE_FINAL] 4. Cart lines fetch
+        // ============================================================
+        $lines = DB::table('demand_order_details_cart')
+            ->join('demand_order_cart', 'demand_order_cart.order_id', '=', 'demand_order_details_cart.order_id')
+            ->select('demand_order_details_cart.*')
+            ->where('demand_order_cart.id', $order_id_for_use)
+            ->groupBy('demand_order_details_cart.id')
+            ->get();
+
+        Log::info('[STORE_FINAL] Cart lines fetched', [
+            'line_count'    => $lines->count(),
+            'product_ids'   => $lines->pluck('product_id')->all(),
+            'total_rs_sum'  => $lines->sum('total_rs'),
+            'first_line'    => $lines->first(),
+        ]);
+
         $dealer_id = $head->dealer_id;
-        $sale_div = $head->sale_div_code ?? '';
+        $sale_div  = $head->sale_div_code ?? '';
 
-        if ($role_id == 37) { $vr_status = 'DO'; } elseif ($role_id == 1) { return response()->json(['status' => false, 'message' => 'Admin cannot finalize'], 403); } else { $vr_status = 'SO'; }
+        // ============================================================
+        // [STORE_FINAL] 5. Role -> vr_status decision
+        // ============================================================
+        if ($role_id == 37) {
+            $vr_status = 'DO';
+        } elseif ($role_id == 1) {
+            Log::warning('[STORE_FINAL] Admin cannot finalize — 403', [
+                'role_id'    => $role_id,
+                'auth_id'    => $auth_id,
+                'company_id' => $company_id,
+            ]);
+            return response()->json(['status' => false, 'message' => 'Admin cannot finalize'], 403);
+        } else {
+            $vr_status = 'SO';
+        }
 
+        Log::info('[STORE_FINAL] vr_status resolved', [
+            'role_id'    => $role_id,
+            'vr_status'  => $vr_status,
+            'dealer_id'  => $dealer_id,
+            'sale_div'   => $sale_div,
+            'csa_id'     => $csa_id,
+            'order_date' => $order_date,
+        ]);
+
+        // ============================================================
+        // [STORE_FINAL] 6. New order id + row building
+        // ============================================================
         $order_id = $this->newOrderId($auth_id);
-        $detailRows = []; $poRows = []; $total_rs = [];
+
+        Log::info('[STORE_FINAL] Generated new order_id', [
+            'order_id'  => $order_id,
+            'auth_id'   => $auth_id,
+        ]);
+
+        $detailRows = [];
+        $poRows = [];
+        $total_rs = [];
 
         foreach ($lines as $v) {
             $total_rs[] = $v->total_rs;
+
             // if($company_id == 387){
             //     $cases = $v->quantity;
             //     $pcs = $v->cases;
             // }else{
                 $cases = $v->cases;
-                $pcs = $v->quantity;
+                $pcs   = $v->quantity;
             // }
 
             $detailRows[] = [
-                'order_id' => $order_id, 'product_id' => $v->product_id, 'rate' => $v->rate, 'mrp' => $v->mrp, 'quantity' => $pcs, 'scheme_qty' => $v->scheme_qty, 'free_qty' => $v->free_qty, 'order_unit' => $v->order_unit, 'order_converstion_unit' => $v->order_converstion_unit, 'purchase_inv' => $v->purchase_inv, 'mfg_date' => $v->mfg_date, 'expiry_date' => $v->expiry_date, 'receive_date' => $v->receive_date, 'batch_no' => $v->batch_no, 'pr_rate' => $v->pr_rate, 'gst' => $v->gst, 'cases' => $cases, 'total_rs' => $v->total_rs, 'remarks' => $v->remarks, 'scheme_qty_with_free_qty' => $v->scheme_qty_with_free_qty, 't1_rate' => $v->t1_rate, 'atd_rate' => $v->atd_rate, 't1_rate_perc' => $v->t1_rate_perc,
+                'order_id' => $order_id, 'product_id' => $v->product_id, 'rate' => $v->rate, 'mrp' => $v->mrp,
+                'quantity' => $pcs, 'scheme_qty' => $v->scheme_qty, 'free_qty' => $v->free_qty,
+                'order_unit' => $v->order_unit, 'order_converstion_unit' => $v->order_converstion_unit,
+                'purchase_inv' => $v->purchase_inv, 'mfg_date' => $v->mfg_date, 'expiry_date' => $v->expiry_date,
+                'receive_date' => $v->receive_date, 'batch_no' => $v->batch_no, 'pr_rate' => $v->pr_rate,
+                'gst' => $v->gst, 'cases' => $cases, 'total_rs' => $v->total_rs, 'remarks' => $v->remarks,
+                'scheme_qty_with_free_qty' => $v->scheme_qty_with_free_qty, 't1_rate' => $v->t1_rate,
+                'atd_rate' => $v->atd_rate, 't1_rate_perc' => $v->t1_rate_perc,
             ];
+
             $poRows[] = [
-                'id' => $order_id, 'order_id' => $order_id, 'product_id' => $v->product_id, 'mrp' => $v->mrp, 'rate' => $v->rate, 'quantity' => $pcs, 'scheme_qty' => $v->scheme_qty, 'cases' => $cases, 'pcs' => $v->pcs ?? 0, 'pr_rate' => $v->pr_rate, 'company_id' => $company_id,
+                'id' => $order_id, 'order_id' => $order_id, 'product_id' => $v->product_id, 'mrp' => $v->mrp,
+                'rate' => $v->rate, 'quantity' => $pcs, 'scheme_qty' => $v->scheme_qty,
+                'cases' => $cases, 'pcs' => $v->pcs ?? 0, 'pr_rate' => $v->pr_rate, 'company_id' => $company_id,
             ];
         }
 
-        if (!$detailRows) return response()->json(['status' => false, 'message' => 'Empty cart'], 422);
+        Log::info('[STORE_FINAL] Detail/PO rows built', [
+            'detail_count'    => count($detailRows),
+            'po_count'        => count($poRows),
+            'total_rs_count'  => count($total_rs),
+            'total_rs_sum'    => array_sum($total_rs),
+            'first_detail'    => $detailRows[0] ?? null,
+            'first_po'        => $poRows[0] ?? null,
+        ]);
 
-        $available = DB::table('catalog_product')->whereIn('id', $lines->pluck('product_id')->all())->where('company_id', $company_id)->where('status', 1)->pluck('id')->map(fn($v) => (string) $v)->all();
-        $unavailable = $lines->reject(fn($v) => in_array((string) $v->product_id, $available, true))->pluck('product_id')->all();
+        if (!$detailRows) {
+            Log::warning('[STORE_FINAL] Empty cart — 422', [
+                'order_id_for_use' => $order_id_for_use,
+            ]);
+            return response()->json(['status' => false, 'message' => 'Empty cart'], 422);
+        }
+
+        // ============================================================
+        // [STORE_FINAL] 7. Product availability check
+        // ============================================================
+        $available = DB::table('catalog_product')
+            ->whereIn('id', $lines->pluck('product_id')->all())
+            ->where('company_id', $company_id)
+            ->where('status', 1)
+            ->pluck('id')
+            ->map(fn($v) => (string) $v)
+            ->all();
+
+        $unavailable = $lines
+            ->reject(fn($v) => in_array((string) $v->product_id, $available, true))
+            ->pluck('product_id')
+            ->all();
+
+        Log::info('[STORE_FINAL] Product availability check', [
+            'requested_products' => $lines->pluck('product_id')->all(),
+            'available_ids'      => $available,
+            'unavailable_ids'    => $unavailable,
+            'company_id'         => $company_id,
+        ]);
 
         if ($unavailable) {
             $names = DB::table('catalog_product')->whereIn('id', $unavailable)->pluck('name')->all() ?: $unavailable;
-            return response()->json(['status' => false, 'message' => 'Remove items that are not available for your company before processing: ' . implode(', ', $names)], 422);
+
+            Log::warning('[STORE_FINAL] Unavailable products — 422', [
+                'unavailable_ids'   => $unavailable,
+                'unavailable_names' => $names,
+            ]);
+
+            return response()->json([
+                'status'  => false,
+                'message' => 'Remove items that are not available for your company before processing: ' . implode(', ', $names),
+            ], 422);
         }
 
+        // ============================================================
+        // [STORE_FINAL] 8. Transaction — inserts + cart cleanup
+        // ============================================================
         DB::beginTransaction();
+
+        Log::info('[STORE_FINAL] Transaction started', [
+            'order_id'         => $order_id,
+            'order_id_for_use' => $order_id_for_use,
+        ]);
+
         try {
             DB::table('demand_order_details')->insert($detailRows);
-            DB::table('purchase_order_details')->insert($poRows);
-            DB::table('demand_order')->insert(['order_id' => $order_id, 'dealer_id' => $dealer_id, 'created_date' => $order_date . ' ' . date('H:i:s'), 'order_date' => $order_date, 'created_person_id' => $auth_id, 'date_time' => $order_date . ' ' . date('H:i:s'), 'company_id' => $company_id, 'sale_div_code' => $sale_div, 'csa_id' => $csa_id, 'order_remark' => $head->order_remark ?? '', 'total_value' => array_sum($total_rs), 'vr_no_define' => $vr_status]);
-            DB::table('purchase_order')->insert(['id' => $order_id, 'order_id' => $order_id, 'dealer_id' => $dealer_id, 'created_date' => $order_date . ' ' . date('H:i:s'), 'created_person_id' => $auth_id, 'sale_date' => $order_date, 'order_date' => $order_date, 'receive_date' => null, 'date_time' => $order_date . ' ' . date('H:i:s'), 'company_id' => $company_id, 'vehicle_id' => 11, 'dms_manual_order_status' => 0, 'dms_order_reason_id' => 2, 'd_palnt_id' => 0, 'dms_order_confirm_remaks' => 'NA']);
+            Log::info('[STORE_FINAL] demand_order_details inserted', ['count' => count($detailRows)]);
 
+            DB::table('purchase_order_details')->insert($poRows);
+            Log::info('[STORE_FINAL] purchase_order_details inserted', ['count' => count($poRows)]);
+
+            DB::table('demand_order')->insert([
+                'order_id'          => $order_id,
+                'dealer_id'         => $dealer_id,
+                'created_date'      => $order_date . ' ' . date('H:i:s'),
+                'order_date'        => $order_date,
+                'created_person_id' => $auth_id,
+                'date_time'         => $order_date . ' ' . date('H:i:s'),
+                'company_id'        => $company_id,
+                'sale_div_code'     => $sale_div,
+                'csa_id'            => $csa_id,
+                'order_remark'      => $head->order_remark ?? '',
+                'total_value'       => array_sum($total_rs),
+                'vr_no_define'      => $vr_status,
+            ]);
+            Log::info('[STORE_FINAL] demand_order inserted', [
+                'order_id'     => $order_id,
+                'total_value'  => array_sum($total_rs),
+                'vr_no_define' => $vr_status,
+            ]);
+
+            DB::table('purchase_order')->insert([
+                'id'                    => $order_id,
+                'order_id'              => $order_id,
+                'dealer_id'             => $dealer_id,
+                'created_date'          => $order_date . ' ' . date('H:i:s'),
+                'created_person_id'     => $auth_id,
+                'sale_date'             => $order_date,
+                'order_date'            => $order_date,
+                'receive_date'          => null,
+                'date_time'             => $order_date . ' ' . date('H:i:s'),
+                'company_id'            => $company_id,
+                'vehicle_id'            => 11,
+                'dms_manual_order_status' => 0,
+                'dms_order_reason_id'   => 2,
+                'd_palnt_id'            => 0,
+                'dms_order_confirm_remaks' => 'NA',
+            ]);
+            Log::info('[STORE_FINAL] purchase_order inserted', ['order_id' => $order_id]);
+
+            // Cart cleanup
             $cart_order_id = DB::table('demand_order_cart')->where('id', $order_id_for_use)->value('order_id');
-            if ($cart_order_id) DB::table('demand_order_details_cart')->where('order_id', $cart_order_id)->delete();
-            DB::table('demand_order_cart')->where('id', $order_id_for_use)->delete();
+
+            Log::info('[STORE_FINAL] Cart cleanup', [
+                'order_id_for_use' => $order_id_for_use,
+                'cart_order_id'    => $cart_order_id,
+            ]);
+
+            if ($cart_order_id) {
+                $deleted_details = DB::table('demand_order_details_cart')->where('order_id', $cart_order_id)->delete();
+                Log::info('[STORE_FINAL] demand_order_details_cart deleted', [
+                    'cart_order_id'   => $cart_order_id,
+                    'deleted_rows'    => $deleted_details,
+                ]);
+            }
+
+            $deleted_cart = DB::table('demand_order_cart')->where('id', $order_id_for_use)->delete();
+            Log::info('[STORE_FINAL] demand_order_cart deleted', [
+                'order_id_for_use' => $order_id_for_use,
+                'deleted_rows'     => $deleted_cart,
+            ]);
 
             DB::commit();
+            Log::info('[STORE_FINAL] Transaction committed', ['order_id' => $order_id]);
+
+            // ============================================================
+            // [STORE_FINAL] 9. ERP submission (outside transaction)
+            // ============================================================
+            Log::info('[STORE_FINAL] Submitting order to ERP', [
+                'order_id'    => (string) $order_id,
+                'dealer_id'   => (int) $dealer_id,
+                'company_id'  => (int) $company_id,
+                'detail_rows' => count($detailRows),
+            ]);
+
             $this->submitOrderToErp((string) $order_id, (int) $dealer_id, (int) $company_id, $detailRows);
-            return response()->json(['status' => true, 'message' => 'Order finalized', 'data' => ['order_id' => $order_id]]);
+
+            Log::info('[STORE_FINAL] ERP submission completed', ['order_id' => $order_id]);
+
+            return response()->json([
+                'status'  => true,
+                'message' => 'Order finalized',
+                'data'    => ['order_id' => $order_id],
+            ]);
 
         } catch (\Throwable $e) {
             DB::rollBack();
-            return response()->json(['status' => false, 'message' => 'Finalize failed', 'error' => config('app.debug') ? $e->getMessage() : 'Something went wrong'], 500);
+
+            Log::error('[STORE_FINAL] Finalize failed — rolled back', [
+                'order_id'       => $order_id ?? null,
+                'order_id_for_use' => $order_id_for_use,
+                'dealer_id'      => $dealer_id ?? null,
+                'company_id'     => $company_id ?? null,
+                'role_id'        => $role_id ?? null,
+                'vr_status'      => $vr_status ?? null,
+                'error_message'  => $e->getMessage(),
+                'error_class'    => get_class($e),
+                'error_file'     => $e->getFile(),
+                'error_line'     => $e->getLine(),
+                'trace'          => config('app.debug') ? $e->getTraceAsString() : null,
+            ]);
+
+            return response()->json([
+                'status'  => false,
+                'message' => 'Finalize failed',
+                'error'   => config('app.debug') ? $e->getMessage() : 'Something went wrong',
+            ], 500);
         }
     }
 
