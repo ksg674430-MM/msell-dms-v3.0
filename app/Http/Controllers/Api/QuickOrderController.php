@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use PDF;
+use Illuminate\Support\Facades\Auth;
 
 class QuickOrderController extends Controller
 {
