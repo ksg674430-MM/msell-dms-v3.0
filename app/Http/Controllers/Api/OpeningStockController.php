@@ -126,6 +126,7 @@ class OpeningStockController extends Controller
                     'items.*.batch_no'          => ['required', 'string', 'max:50'],
                     'items.*.mrp'               => ['required', 'numeric'],
                     'items.*.dealer_rate'       => ['required', 'numeric'],
+                    'items.*.discount_per'      => ['nullable', 'numeric', 'min:0', 'max:100'],
                     'items.*.qty'               => ['required', 'numeric', 'min:0'],
                     'items.*.salable_damage'    => ['nullable', 'numeric', 'min:0'],
                     'items.*.nonsalable_damage' => ['nullable', 'numeric', 'min:0'],
@@ -139,6 +140,7 @@ class OpeningStockController extends Controller
                         $batchNo      =         $item['batch_no'];
                         $mrp          = (float) $item['mrp'];
                         $rate         = (float) $item['dealer_rate'];
+                        $discountPer  = (float) ($item['discount_per'] ?? 0);
                         $qty          = (float) $item['qty'];
                         $salableQty   = (int)   ($item['salable_damage'] ?? 0);
                         $nsQty        = (int)   ($item['nonsalable_damage'] ?? 0);
@@ -146,19 +148,19 @@ class OpeningStockController extends Controller
 
                         DB::insert(
                             "INSERT INTO opening_stocks
-                                (product_id, batch_no, rate, dealer_rate, mrp,
+                                (product_id, batch_no, rate, dealer_rate, discount_per, mrp,
                                  person_id, csa_id, dealer_id, qty,
                                  salable_damage, nonsalable_damage, remaining,
                                  mfg, date, pr_rate, company_id,
                                  action, sync_status, update_date_time)
                              VALUES
-                                (?, ?, ?, ?, ?,
+                                (?, ?, ?, ?, ?, ?,
                                  0, 0, ?, ?,
                                  ?, ?, ?,
                                  ?, NOW(), 0, ?,
                                  1, 1, NOW())",
                             [
-                                $productId, $batchNo, $rate, $rate, $mrp,
+                                $productId, $batchNo, $rate, $rate, $discountPer, $mrp,
                                 $dealerId, $qty,
                                 $salableQty, $nsQty, $qty,
                                 $mfg, $companyId,
@@ -444,7 +446,7 @@ class OpeningStockController extends Controller
                 cv.product_name                     AS product_name,
                 cp.itemcode                         AS item_code,
                 cp.quantity_per_case                AS quantity_per_case,
-                ROUND(cos.qty * cos.dealer_rate, 2) AS stock_value
+                ROUND(cos.qty * cos.dealer_rate * (100 - cos.discount_per) / 100, 2) AS stock_value
              FROM csa_opening_stocks cos
              INNER JOIN catalog_view    cv ON cv.product_id = cos.product_id
              LEFT  JOIN catalog_product cp ON cp.id         = cos.product_id
@@ -471,6 +473,7 @@ class OpeningStockController extends Controller
             'items.*.batch_no'          => ['required', 'string', 'max:50'],
             'items.*.mrp'               => ['required', 'numeric'],
             'items.*.dealer_rate'       => ['required', 'numeric'],
+            'items.*.discount_per'      => ['nullable', 'numeric', 'min:0', 'max:100'],
             'items.*.qty'               => ['required', 'numeric', 'min:0'],
             'items.*.nonsalable_damage' => ['nullable', 'numeric', 'min:0'],
             'items.*.mfg'               => ['required', 'date_format:Y-m-d'],
@@ -483,25 +486,26 @@ class OpeningStockController extends Controller
                 $batchNo   =         $item['batch_no'];
                 $mrp       = (float) $item['mrp'];
                 $rate      = (float) $item['dealer_rate'];
+                $discountPer = (float) ($item['discount_per'] ?? 0);
                 $qty       = (float) $item['qty'];
                 $nsQty     = (float) ($item['nonsalable_damage'] ?? 0);
                 $mfg       =         $item['mfg'];
 
                 DB::insert(
                     "INSERT INTO csa_opening_stocks
-                        (product_id, batch_no, rate, dealer_rate, mrp,
+                        (product_id, batch_no, rate, dealer_rate, discount_per, mrp,
                          person_id, csa_id, dealer_id, qty,
                          salable_damage, nonsalable_damage, remaining,
                          mfg, expire, date, pr_rate, company_id,
                          action, sync_status, update_date_time)
                      VALUES
-                        (?, ?, ?, ?, ?,
+                        (?, ?, ?, ?, ?, ?,
                          0, ?, 0, ?,
                          0, ?, ?,
                          ?, ?, NOW(), 0, ?,
                          1, 1, NOW())",
                     [
-                        $productId, $batchNo, $rate, $rate, $mrp,
+                        $productId, $batchNo, $rate, $rate, $discountPer, $mrp,
                         $csaId, $qty,
                         $nsQty, $qty,
                         $mfg, $mfg, $company,
