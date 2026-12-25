@@ -1402,6 +1402,13 @@ class VanReportController extends Controller
             ->orderBy('retailer.name')
             ->get();
 
+        $curRetailer = $order->retailer_id
+            ? DB::table('retailer')->where('id', $order->retailer_id)->where('company_id', $company)->first(['id', 'name'])
+            : null;
+        if ($curRetailer && !$retailers->contains(fn ($r) => (int) $r->id === (int) $curRetailer->id)) {
+            $retailers->push($curRetailer);
+        }
+
         return $this->ok([
             'order_id' => $orderId,
             'order_type' => $orderType,

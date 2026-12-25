@@ -443,12 +443,11 @@ class OrderEditService
                 ->where('order_id', $vanSaleOrderId)
                 ->where('company_id', $company)
                 ->lockForUpdate()->first();
-            abort_if(!$load, 422, 'Van Sale load not found.');
-            if ((int) ($load->unload_status ?? 0) === 1) {
-                abort(422, 'Load is already unloaded and cannot be edited.');
-            }
+abort_if(!$load, 422, 'Van Sale load not found.');
+            // Unloaded loads remain editable for month-end settlement; stock and other
+            // validations still apply below (negative cases still reject).
 
-            // ── 5. Lock load details (remaining stock = cases) ──────────────
+            // â”€â”€ 5. Lock load details (remaining stock = cases) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
             $loadDetails = DB::table('ss_van_sales_order_details')
                 ->where('order_id', $vanSaleOrderId)
                 ->where('company_id', $company)
