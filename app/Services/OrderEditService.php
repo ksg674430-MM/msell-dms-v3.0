@@ -634,7 +634,6 @@ class OrderEditService
                         'flag' => 'order_edit',
                         'updated_by' => $userId ? $userId : null,
                         'updated_at' => now(),
-                        'created_at' => now(),
                     ]);
                 }
             }
