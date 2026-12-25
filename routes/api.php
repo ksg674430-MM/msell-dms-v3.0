@@ -565,7 +565,9 @@ Route::prefix('reports')->group(function () {
     Route::get('/van/retailer-wise-sales/product-rate', [VanReportController::class, 'productRate']);
     Route::put('/van/retailer-wise-sales/{orderId}', [VanReportController::class, 'updateRetailerWiseSale']);
     Route::get('/van/retailer-wise-sales/{orderId}/edit-data', [VanReportController::class, 'retailerWiseSaleEditData']);
-    Route::post('/van/retailer-wise-sales/{orderId}/revert', [VanReportController::class, 'revertRetailerWiseSale']);
+    Route::post('/van/retailer-wise-sales/{orderId}/sfa-update', [VanReportController::class, 'sfaUpdate']);
+    Route::post('/van/retailer-wise-sales/{orderId}/van-sale-update', [VanReportController::class, 'vanSaleUpdate']);
+    Route::post('/van/van-load/{vanSaleOrderId}/update', [VanReportController::class, 'vanLoadUpdate']);
     Route::get('/van/retailer-wise',             [VanReportController::class, 'retailerWise']);
     Route::get('/claim/display',                 [ClaimReportController::class, 'display']);
     Route::get('/claim/display/{id}/download',   [ClaimReportController::class, 'download'])->whereNumber('id');

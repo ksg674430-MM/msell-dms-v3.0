@@ -5,15 +5,24 @@ namespace App\Http\Controllers\Api\Reports;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Api\Reports\Concerns\ReportFilterTrait;
 use App\Secondary_Sale;
+use App\Services\OrderEditService;
 use App\VanSalesOrder;
 use App\VanSalesOrderDetail;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 class VanReportController extends Controller
 {
     use ReportFilterTrait;
+
+    private const PAY_COLS = [
+        'cash' => 'cash_amount',
+        'online' => 'online_amount',
+        'cheque' => 'cheque_amount',
+        'other' => 'other_amount',
+    ];
 
     public function ssVanSales(Request $request)
     {
@@ -716,22 +725,65 @@ class VanReportController extends Controller
         ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
 
         $productId = (int) $request->input('product_id');
+
+        // ── LOG: Entry point ─────────────────────────────────────────────
+        \Log::info('[productRate] START', [
+            'dealer_id'   => $dealer,
+            'company_id'  => $company,
+            'product_id'  => $productId,
+            'user_id'     => $request->user()->id ?? null,
+            'raw_input'   => $request->only(['product_id']),
+        ]);
+
         if (!$productId) {
-            return $this->fail('Product ID is required.', 422, ['field' => 'product_id', 'how_to_fix' => 'Select a product first.']);
+            \Log::warning('[productRate] Missing product_id');
+            return $this->fail('Product ID is required.', 422, [
+                'field'      => 'product_id',
+                'how_to_fix' => 'Select a product first.',
+            ]);
         }
 
-        $result = $this->getDealerProductRate($dealer, $company, $productId);
+        $startedAt = microtime(true);
+        $result    = $this->getDealerProductRate($dealer, $company, $productId);
+        $elapsedMs = round((microtime(true) - $startedAt) * 1000, 2);
+
+        // ── LOG: Resolver result ─────────────────────────────────────────
+        \Log::info('[productRate] Resolver finished', [
+            'found'       => $result['found'],
+            'source'      => $result['source'],
+            'template_id' => $result['template_id'] ?? null,
+            'state_id'    => $result['state_id'] ?? null,
+            'elapsed_ms'  => $elapsedMs,
+            'searched'    => $result['searched'] ?? [],
+            'rate_found'  => $result['rate'] ? [
+                'product_id'     => $result['rate']->product_id ?? null,
+                'retailer_pcs_rate' => $result['rate']->retailer_pcs_rate ?? null,
+                'retailer_rate'     => $result['rate']->retailer_rate ?? null,
+                'template_type'     => $result['rate']->template_type ?? null,
+                'state_id'          => $result['rate']->state_id ?? null,
+            ] : null,
+        ]);
+
         if (!$result['found']) {
+            \Log::warning('[productRate] No base rate found', [
+                'dealer_id'   => $dealer,
+                'company_id'  => $company,
+                'product_id'  => $productId,
+                'template_id' => $result['template_id'] ?? null,
+                'state_id'    => $result['state_id'] ?? null,
+                'searched'    => $result['searched'] ?? [],
+            ]);
+
             return $this->fail('No base rate found for the selected product.', 422, [
-                'field' => 'product_id',
+                'field'      => 'product_id',
                 'how_to_fix' => 'Make sure the product is active and has a rate list configured for your dealer.',
-                'details' => [
-                    'dealer_id' => $dealer,
-                    'company_id' => $company,
-                    'product_id' => $productId,
+                'details'    => [
+                    'dealer_id'   => $dealer,
+                    'company_id'  => $company,
+                    'product_id'  => $productId,
                     'template_id' => $result['template_id'] ?? null,
-                    'state_id' => $result['state_id'] ?? null,
-                    'searched' => $result['searched'] ?? [],
+                    'state_id'    => $result['state_id'] ?? null,
+                    'searched'    => $result['searched'] ?? [],
                 ],
             ]);
         }
@@ -741,36 +793,81 @@ class VanReportController extends Controller
             ->where('company_id', $company)
             ->first(['id', 'name', 'quantity_per_case', 'unit', 'hsn_code']);
 
-        return $this->ok([
-            'product_id' => $productId,
-            'product_name' => $product->name ?? null,
+        if (!$product) {
+            \Log::warning('[productRate] catalog_product row missing even though rate was found', [
+                'dealer_id'  => $dealer,
+                'company_id' => $company,
+                'product_id' => $productId,
+            ]);
+        }
+
+        $response = [
+            'product_id'        => $productId,
+            'product_name'      => $product->name ?? null,
             'quantity_per_case' => (int) ($product->quantity_per_case ?? 0),
-            'unit' => $product->unit ?? null,
-            'hsn_code' => $product->hsn_code ?? null,
-            'base_price' => round((float) ($result['rate']->retailer_pcs_rate ?? 0), 2),
-            'case_base_price' => round((float) ($result['rate']->retailer_rate ?? 0), 2),
-            'rate_source' => $result['source'],
+            'unit'              => $product->unit ?? null,
+            'hsn_code'          => $product->hsn_code ?? null,
+            'base_price'        => round((float) ($result['rate']->retailer_pcs_rate ?? 0), 2),
+            'case_base_price'   => round((float) ($result['rate']->retailer_rate ?? 0), 2),
+            'rate_source'       => $result['source'],
+        ];
+
+        // ── LOG: Final response payload ──────────────────────────────────
+        \Log::info('[productRate] SUCCESS', [
+            'dealer_id'   => $dealer,
+            'company_id'  => $company,
+            'product_id'  => $productId,
+            'source'      => $result['source'],
+            'response'    => $response,
+            'elapsed_ms'  => $elapsedMs,
         ]);
+
+        return $this->ok($response);
     }
 
-    /**
-     * Resolve a product's base rate using dealer-assigned template first, then fallbacks.
-     *
-     * @return array{found: bool, source: string|null, rate: object|null, template_id: int|null, state_id: int|null, searched: array}
-     */
+/**
+ * Resolve a product's base rate using dealer-assigned template first, then fallbacks.
+ *
+ * @return array{found: bool, source: string|null, rate: object|null, template_id: int|null, state_id: int|null, searched: array}
+ */
     private function getDealerProductRate(int $dealerId, int $companyId, int $productId): array
     {
-        $dealer = DB::table('dealer')->where('id', $dealerId)->first(['id', 'template_id', 'state_id', 'csa_id']);
+        $dealer = DB::table('dealer')
+            ->where('id', $dealerId)
+            ->first(['id', 'template_id', 'state_id', 'csa_id']);
+
         $templateId = (int) ($dealer->template_id ?? 0);
-        $stateId = (int) ($dealer->state_id ?? 0) ?: (int) DB::table('csa')->where('c_id', $dealer->csa_id ?? 0)->value('state_id');
+        $stateId = (int) ($dealer->state_id ?? 0)
+            ?: (int) DB::table('csa')->where('c_id', $dealer->csa_id ?? 0)->value('state_id');
+
+        // ── LOG: Dealer + derived template/state ─────────────────────────
+        \Log::info('[productRate] Dealer resolved', [
+            'dealer_id'      => $dealerId,
+            'company_id'     => $companyId,
+            'dealer_found'   => (bool) $dealer,
+            'dealer_template_id' => $dealer->template_id ?? null,
+            'dealer_state_id'    => $dealer->state_id ?? null,
+            'dealer_csa_id'      => $dealer->csa_id ?? null,
+            'effective_template_id' => $templateId,
+            'effective_state_id'    => $stateId,
+        ]);
 
         $searched = [];
 
+        // ============================================================
         // 1. Dealer-assigned template: exact SFA query structure
-        // prlt.product_id = cp.id, d.template_id = prlt.template_type, catalog_0/1/2 status filters
+        // ============================================================
         if ($templateId > 0) {
             try {
-                $rate = DB::table('product_rate_list_template as prlt')
+                \Log::info('[productRate] Attempt 1: dealer_template', [
+                    'table'        => 'product_rate_list_template',
+                    'dealer_id'    => $dealerId,
+                    'template_id'  => $templateId,
+                    'product_id'   => $productId,
+                    'company_id'   => $companyId,
+                ]);
+
+                $q = DB::table('product_rate_list_template as prlt')
                     ->join('catalog_product as cp', 'cp.id', '=', 'prlt.product_id')
                     ->join('dealer as d', 'd.template_id', '=', 'prlt.template_type')
                     ->join('catalog_2 as c2', 'c2.id', '=', 'cp.catalog_id')
@@ -784,862 +881,542 @@ class VanReportController extends Controller
                     ->where('cp.company_id', $companyId)
                     ->groupBy('prlt.template_type', 'prlt.product_id')
                     ->orderBy('cp.product_sequence', 'ASC')
-                    ->select('prlt.*')
-                    ->first();
+                    ->select('prlt.*');
+
+                // Log SQL + bindings for debugging
+                \Log::debug('[productRate] Template SQL', [
+                    'sql'      => $q->toSql(),
+                    'bindings' => $q->getBindings(),
+                ]);
+
+                $t0   = microtime(true);
+                $rate = $q->first();
+                $ms   = round((microtime(true) - $t0) * 1000, 2);
+
                 $searched[] = ['table' => 'product_rate_list_template', 'template_type' => $templateId, 'dealer_id' => $dealerId];
+
+                \Log::info('[productRate] Attempt 1 result', [
+                    'found'      => (bool) $rate,
+                    'elapsed_ms' => $ms,
+                    'row'        => $rate ? [
+                        'product_id'        => $rate->product_id ?? null,
+                        'template_type'     => $rate->template_type ?? null,
+                        'retailer_pcs_rate' => $rate->retailer_pcs_rate ?? null,
+                        'retailer_rate'     => $rate->retailer_rate ?? null,
+                    ] : null,
+                ]);
+
                 if ($rate) {
-                    return ['found' => true, 'source' => 'dealer_template', 'rate' => $rate, 'template_id' => $templateId, 'state_id' => $stateId, 'searched' => $searched];
+                    return [
+                        'found'       => true,
+                        'source'      => 'dealer_template',
+                        'rate'        => $rate,
+                        'template_id' => $templateId,
+                        'state_id'    => $stateId,
+                        'searched'    => $searched,
+                    ];
                 }
-            } catch (\Exception $e) {
-                \Log::warning('Dealer template rate query failed', [
-                    'dealer_id' => $dealerId,
+            } catch (\Throwable $e) {
+                \Log::error('[productRate] Attempt 1 FAILED', [
+                    'dealer_id'   => $dealerId,
                     'template_id' => $templateId,
-                    'product_id' => $productId,
-                    'error' => $e->getMessage(),
+                    'product_id'  => $productId,
+                    'company_id'  => $companyId,
+                    'error'       => $e->getMessage(),
+                    'file'        => $e->getFile(),
+                    'line'        => $e->getLine(),
                 ]);
             }
+        } else {
+            \Log::info('[productRate] Attempt 1 SKIPPED (template_id = 0)', [
+                'dealer_id'   => $dealerId,
+                'template_id' => $templateId,
+            ]);
         }
 
+        // ============================================================
         // 2. State-wise fallback: product_rate_list where state_id = dealer's state
+        // ============================================================
         if ($stateId > 0) {
             try {
+                \Log::info('[productRate] Attempt 2: state_fallback', [
+                    'table'      => 'product_rate_list',
+                    'state_id'   => $stateId,
+                    'product_id' => $productId,
+                ]);
+
                 $query = DB::table('product_rate_list as prl')
                     ->where('prl.state_id', $stateId)
                     ->where('prl.product_id', $productId)
                     ->select('prl.*');
-                if (Schema::hasColumn('product_rate_list', 'status') && Schema::hasColumn('product_rate_list', 'id')) {
+
+                $hasStatus = Schema::hasColumn('product_rate_list', 'status');
+                $hasId     = Schema::hasColumn('product_rate_list', 'id');
+
+                \Log::debug('[productRate] State fallback column checks', [
+                    'has_status' => $hasStatus,
+                    'has_id'     => $hasId,
+                ]);
+
+                if ($hasStatus && $hasId) {
                     $query->orderByRaw('prl.status = 1 DESC, prl.id DESC');
                 }
+
+                \Log::debug('[productRate] State fallback SQL', [
+                    'sql'      => $query->toSql(),
+                    'bindings' => $query->getBindings(),
+                ]);
+
+                $t0   = microtime(true);
                 $rate = $query->first();
+                $ms   = round((microtime(true) - $t0) * 1000, 2);
+
                 $searched[] = ['table' => 'product_rate_list', 'state_id' => $stateId];
+
+                \Log::info('[productRate] Attempt 2 result', [
+                    'found'      => (bool) $rate,
+                    'elapsed_ms' => $ms,
+                ]);
+
                 if ($rate) {
-                    return ['found' => true, 'source' => 'state_fallback', 'rate' => $rate, 'template_id' => $templateId, 'state_id' => $stateId, 'searched' => $searched];
+                    return [
+                        'found'       => true,
+                        'source'      => 'state_fallback',
+                        'rate'        => $rate,
+                        'template_id' => $templateId,
+                        'state_id'    => $stateId,
+                        'searched'    => $searched,
+                    ];
                 }
-            } catch (\Exception $e) {
-                \Log::warning('State fallback rate query failed', [
-                    'dealer_id' => $dealerId,
-                    'state_id' => $stateId,
+            } catch (\Throwable $e) {
+                \Log::error('[productRate] Attempt 2 FAILED', [
+                    'dealer_id'  => $dealerId,
+                    'state_id'   => $stateId,
                     'product_id' => $productId,
-                    'error' => $e->getMessage(),
+                    'error'      => $e->getMessage(),
+                    'file'       => $e->getFile(),
+                    'line'       => $e->getLine(),
                 ]);
             }
-        }
-
-        // 3. Global fallback: product_rate_list without state filter
-        try {
-            $query = DB::table('product_rate_list as prl')
-                ->where('prl.product_id', $productId)
-                ->select('prl.*');
-            if (Schema::hasColumn('product_rate_list', 'status') && Schema::hasColumn('product_rate_list', 'id')) {
-                $query->orderByRaw('prl.status = 1 DESC, prl.id DESC');
-            }
-            $rate = $query->first();
-            $searched[] = ['table' => 'product_rate_list', 'state_id' => null];
-            if ($rate) {
-                return ['found' => true, 'source' => 'global_fallback', 'rate' => $rate, 'template_id' => $templateId, 'state_id' => $stateId, 'searched' => $searched];
-            }
-        } catch (\Exception $e) {
-            \Log::warning('Global fallback rate query failed', [
+        } else {
+            \Log::info('[productRate] Attempt 2 SKIPPED (state_id = 0)', [
                 'dealer_id' => $dealerId,
-                'product_id' => $productId,
-                'error' => $e->getMessage(),
+                'state_id'  => $stateId,
             ]);
         }
 
-        return ['found' => false, 'source' => null, 'rate' => null, 'template_id' => $templateId > 0 ? $templateId : null, 'state_id' => $stateId > 0 ? $stateId : null, 'searched' => $searched];
+        // ============================================================
+        // 3. Global fallback: product_rate_list without state filter
+        // ============================================================
+        try {
+            \Log::info('[productRate] Attempt 3: global_fallback', [
+                'table'      => 'product_rate_list',
+                'product_id' => $productId,
+            ]);
+
+            $query = DB::table('product_rate_list as prl')
+                ->where('prl.product_id', $productId)
+                ->select('prl.*');
+
+            $hasStatus = Schema::hasColumn('product_rate_list', 'status');
+            $hasId     = Schema::hasColumn('product_rate_list', 'id');
+
+            if ($hasStatus && $hasId) {
+                $query->orderByRaw('prl.status = 1 DESC, prl.id DESC');
+            }
+
+            \Log::debug('[productRate] Global fallback SQL', [
+                'sql'      => $query->toSql(),
+                'bindings' => $query->getBindings(),
+            ]);
+
+            $t0   = microtime(true);
+            $rate = $query->first();
+            $ms   = round((microtime(true) - $t0) * 1000, 2);
+
+            $searched[] = ['table' => 'product_rate_list', 'state_id' => null];
+
+            \Log::info('[productRate] Attempt 3 result', [
+                'found'      => (bool) $rate,
+                'elapsed_ms' => $ms,
+            ]);
+
+            if ($rate) {
+                return [
+                    'found'       => true,
+                    'source'      => 'global_fallback',
+                    'rate'        => $rate,
+                    'template_id' => $templateId,
+                    'state_id'    => $stateId,
+                    'searched'    => $searched,
+                ];
+            }
+        } catch (\Throwable $e) {
+            \Log::error('[productRate] Attempt 3 FAILED', [
+                'dealer_id'  => $dealerId,
+                'product_id' => $productId,
+                'error'      => $e->getMessage(),
+                'file'       => $e->getFile(),
+                'line'       => $e->getLine(),
+            ]);
+        }
+
+        \Log::warning('[productRate] All attempts failed', [
+            'dealer_id'   => $dealerId,
+            'company_id'  => $companyId,
+            'product_id'  => $productId,
+            'template_id' => $templateId > 0 ? $templateId : null,
+            'state_id'    => $stateId > 0 ? $stateId : null,
+            'searched'    => $searched,
+        ]);
+
+        return [
+            'found'       => false,
+            'source'      => null,
+            'rate'        => null,
+            'template_id' => $templateId > 0 ? $templateId : null,
+            'state_id'    => $stateId > 0 ? $stateId : null,
+            'searched'    => $searched,
+        ];
     }
 
     public function updateRetailerWiseSale(Request $request, string $orderId)
     {
+        $data = $request->validate([
+            'cash' => 'required|numeric|min:0|max:9999999',
+            'online' => 'required|numeric|min:0|max:9999999',
+            'cheque' => 'required|numeric|min:0|max:9999999',
+            'other' => 'required|numeric|min:0|max:9999999',
+        ]);
         ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
-        $user = $request->user();
+        $userId = (int) ($request->user()->id ?? 0);
+        $ip = $request->ip();
 
-        // 1. Validate order exists and belongs to scope
-        $order = DB::table('user_sales_order')
-            ->where('order_id', $orderId)
-            ->where('dealer_id', $dealer)
-            ->where('company_id', $company)
-            ->first();
-        if (!$order) {
-            return $this->fail('Order not found.', 404, [
-                'field' => 'order_id',
-                'how_to_fix' => 'Verify the order ID and try again.',
+        DB::transaction(function () use ($data, $orderId, $dealer, $company, $userId, $ip) {
+            $order = DB::table('user_sales_order')
+                ->where('order_id', $orderId)->where('dealer_id', $dealer)->where('company_id', $company)
+                ->lockForUpdate()->first();
+            abort_if(!$order, 404, 'Order not found.');
+
+            $payment = DB::table('van_sale_payment_details')
+                ->where('order_id', $orderId)->where('company_id', $company)
+                ->lockForUpdate()->first();
+
+            $reason = $this->paymentBlockReason($order, $payment);
+            abort_if($reason !== null, 422, $reason ?? '');
+
+            $changes = [];
+            $oldTotal = 0;
+            $newTotal = 0;
+            foreach (self::PAY_COLS as $mode => $col) {
+                $old = (int) round((float) ($payment->$col ?? 0) * 100);
+                $new = (int) round((float) $data[$mode] * 100);
+                $oldTotal += $old;
+                $newTotal += $new;
+                if ($old !== $new) {
+                    $changes[$col] = ['value' => number_format($new / 100, 2, '.', ''), 'delta' => ($new - $old) / 100];
+                }
+            }
+            abort_if($oldTotal !== $newTotal, 422, 'Total collection cannot change. It must stay ' . number_format($oldTotal / 100, 2) . '.');
+            abort_if(!$changes, 422, 'No changes to save.');
+
+            DB::table('van_sale_payment_details')->where('id', $payment->id)
+                ->update(array_map(fn ($c) => $c['value'], $changes));
+            $after = DB::table('van_sale_payment_details')->where('id', $payment->id)->first();
+
+            $editId = DB::table('order_edits')->insertGetId([
+                'company_id' => $company,
+                'dealer_id' => $dealer,
+                'order_id' => $orderId,
+                'edited_by' => $userId,
+                'edited_at' => now(),
+                'ip' => $ip,
+                'before_json' => json_encode(['payment' => $payment]),
+                'after_json' => json_encode(['payment' => $after]),
             ]);
-        }
 
-        // 2. Check 45-day window
-        $orderDate = \Carbon\Carbon::parse($order->date);
-        if ($orderDate->diffInDays(now(), true) > 45) {
-            return $this->fail('Order is older than 45 days and cannot be edited.', 422, [
-                'field' => 'date',
-                'how_to_fix' => 'Only orders placed within 45 days can be edited.',
-            ]);
-        }
-
-        // 3. Check not already edited
-        $existingEdit = DB::table('order_edits')
-            ->where('company_id', $company)
-            ->where('order_id', $orderId)
-            ->first();
-        if ($existingEdit) {
-            return $this->fail('Order has already been edited.', 422, [
-                'code' => 'ALREADY_EDITED',
-                'field' => 'order_id',
-                'how_to_fix' => 'An order can only be edited once.',
-            ]);
-        }
-
-        // 4. Get submitted data
-        $data = $request->all();
-        $lines = is_array($data['lines'] ?? null) ? $data['lines'] : [];
-
-        // Discount validation
-        $discountInput = $data['discount'] ?? null;
-        if ($discountInput === null || $discountInput === '') {
-            $newDiscount = (float) $order->discount;
-        } elseif (!is_numeric($discountInput)) {
-            return $this->fail('Discount must be a valid number.', 422, [
-                'field' => 'discount',
-                'how_to_fix' => 'Enter a valid non-negative discount.',
-            ]);
-        } else {
-            $newDiscount = (float) $discountInput;
-            if ($newDiscount < 0) {
-                return $this->fail('Discount cannot be negative.', 422, [
-                    'field' => 'discount',
-                    'how_to_fix' => 'Enter a non-negative discount.',
-                ]);
-            }
-        }
-
-        // Payment mode amounts (read-only validation)
-        $cash = (float) ($data['cash'] ?? 0);
-        $online = (float) ($data['online'] ?? 0);
-        $cheque = (float) ($data['cheque'] ?? 0);
-        $other = (float) ($data['other'] ?? 0);
-        foreach (['cash' => $cash, 'online' => $online, 'cheque' => $cheque, 'other' => $other] as $mode => $amount) {
-            if (!is_finite($amount) || $amount < 0) {
-                return $this->fail("Invalid $mode amount.", 422, [
-                    'field' => 'payment.' . $mode,
-                    'how_to_fix' => 'Enter a non-negative numeric amount.',
-                ]);
-            }
-        }
-
-        // 5. Validate lines: duplicate SKUs, products, quantities, rates
-        $productIds = array_column($lines, 'product_id');
-        if (count($productIds) !== count(array_unique($productIds))) {
-            return $this->fail('Duplicate SKU in order.', 422, [
-                'field' => 'lines',
-                'how_to_fix' => 'Remove duplicate products from the order.',
-            ]);
-        }
-
-        $validatedLines = [];
-        foreach ($lines as $index => $line) {
-            $productId = (int) ($line['product_id'] ?? 0);
-            if (!$productId) {
-                return $this->fail('Invalid product at line ' . ($index + 1) . '.', 422, [
-                    'field' => "lines.{$index}.product_id",
-                    'how_to_fix' => 'Select a valid product.',
-                ]);
-            }
-            $product = DB::table('catalog_product')
-                ->where('id', $productId)
-                ->where('company_id', $company)
-                ->where('status', 1)
-                ->first(['id', 'name', 'quantity_per_case']);
-            if (!$product) {
-                return $this->fail('Product not found or not active for your company.', 422, [
-                    'field' => "lines.{$index}.product_id",
-                    'how_to_fix' => 'Select a product active for your company.',
+            foreach ($changes as $col => $c) {
+                DB::table('order_edit_logs')->insert([
+                    'order_edit_id' => $editId,
+                    'action' => 'edit',
+                    'revert_id' => null,
+                    'table_name' => 'van_sale_payment_details',
+                    'row_id' => (string) $payment->id,
+                    'field_name' => $col,
+                    'old_value' => (string) $payment->$col,
+                    'new_value' => $c['value'],
+                    'created_at' => now(),
                 ]);
             }
 
-            $orderQty = (int) ($line['order_qty'] ?? 0);   // case quantity
-            $quantity = (int) ($line['quantity'] ?? 0);    // pcs quantity
-            $freeQty = (int) ($line['free_qty'] ?? 0);
-            $rate = (float) ($line['rate'] ?? 0);
-            $caseRate = (float) ($line['case_rate'] ?? 0);
-
-            if ($orderQty < 0 || $quantity < 0 || $freeQty < 0) {
-                return $this->fail('Quantity cannot be negative.', 422, [
-                    'field' => "lines.{$index}",
-                    'product_id' => $productId,
-                    'how_to_fix' => 'Enter non-negative quantities.',
-                ]);
+            $log = (array) $after;
+            unset($log['id']);
+            $log['payment_id'] = $payment->id;
+            $log['amount'] = 0;
+            foreach (self::PAY_COLS as $col) {
+                $log[$col] = $changes[$col]['delta'] ?? 0;
             }
-            if (!is_finite($rate) || !is_finite($caseRate) || $rate < 0 || $caseRate < 0) {
-                return $this->fail('Invalid rate.', 422, [
-                    'field' => "lines.{$index}",
-                    'product_id' => $productId,
-                    'how_to_fix' => 'Enter valid non-negative Pcs and Case rates.',
-                ]);
-            }
+            $log['adujment_amount'] = 0;
+            $log['flag'] = 'order_edit';
+            $log['updated_by'] = $userId;
+            $log['updated_at'] = now();
+            DB::table('van_sale_payment_details_log')->insert($log);
+        });
 
-            $validatedLines[] = [
-                'index' => $index,
-                'detail_id' => (int) ($line['detail_id'] ?? 0),
-                'product_id' => $productId,
-                'sku' => $line['sku'] ?? '',
-                'order_qty' => $orderQty,
-                'quantity' => $quantity,
-                'free_qty' => $freeQty,
-                'rate' => $rate,
-                'case_rate' => $caseRate,
-            ];
-        }
+        return response()->json(['status' => true, 'message' => 'Payment updated successfully.']);
+    }
 
-        // 13. Get van load info for balance calculation (read-only)
-        $vanOrderId = null;
-        $extra = DB::table('user_sales_order_extra_details')
-            ->where('order_id', $orderId)
-            ->first();
-        if ($extra && !empty($extra->van_sale_order_id)) {
-            $vanOrderId = $extra->van_sale_order_id;
-        }
+    public function sfaUpdate(Request $request, string $orderId)
+    {
+        ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
+        $userId = (int) ($request->user()->id ?? 0);
+        $ip = $request->ip();
 
-        // 14. Execute transaction (locking reads happen inside)
-        try {
-            DB::transaction(function () use ($orderId, $dealer, $company, $user, $request, $validatedLines, $newDiscount, $cash, $online, $cheque, $other, $vanOrderId, $data) {
-                // Re-read order with lock inside the transaction
-                $order = DB::table('user_sales_order')
-                    ->where('order_id', $orderId)
-                    ->where('dealer_id', $dealer)
-                    ->where('company_id', $company)
-                    ->lockForUpdate()
-                    ->first();
-                if (!$order) {
-                    throw new \RuntimeException('ORDER_NOT_FOUND');
-                }
+        $data = $request->validate([
+            'lines' => 'required|array|min:1',
+            'lines.*.product_id' => 'required|integer',
+            'lines.*.fulfilled_qty' => 'required|numeric|min:0',
+            'lines.*.fulfilled_cases' => 'required|numeric|min:0',
+            'payment' => 'sometimes|array',
+            'payment.cash' => 'nullable|numeric|min:0',
+            'payment.online' => 'nullable|numeric|min:0',
+            'payment.cheque' => 'nullable|numeric|min:0',
+            'payment.other' => 'nullable|numeric|min:0',
+        ]);
 
-                // Re-validate edit eligibility inside the transaction (concurrency safety)
-                $existingEdit = DB::table('order_edits')
-                    ->where('company_id', $company)
-                    ->where('order_id', $orderId)
-                    ->first();
-                if ($existingEdit) {
-                    throw new \RuntimeException('ALREADY_EDITED');
-                }
+        $result = app(OrderEditService::class)->sfaUpdate([
+            'order_id' => $orderId,
+            'dealer_id' => $dealer,
+            'company_id' => $company,
+            'user_id' => $userId,
+            'ip' => $ip,
+            'lines' => $data['lines'],
+            'payment' => $data['payment'] ?? null,
+        ]);
 
-                $currentDetails = DB::table('user_sales_order_details')
-                    ->where('order_id', $orderId)
-                    ->where('company_id', $company)
-                    ->orderBy('id')
-                    ->lockForUpdate()
-                    ->get();
+        return response()->json($result);
+    }
+    public function vanSaleUpdate(Request $request, string $orderId)
+    {
+        ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
+        $userId = (int) ($request->user()->id ?? 0);
+        $ip = $request->ip();
 
-                $currentPayment = DB::table('van_sale_payment_details')
-                    ->where('order_id', $orderId)
-                    ->where('company_id', $company)
-                    ->lockForUpdate()
-                    ->first();
+        $data = $request->validate([
+            'lines' => 'required|array|min:1',
+            'lines.*.product_id' => 'required|integer',
+            'lines.*.quantity' => 'nullable|numeric|min:0',
+            'lines.*.case_quantity' => 'nullable|numeric|min:0',
+            'lines.*.scheme_qty' => 'nullable|numeric|min:0',
+            'lines.*.rate' => 'nullable|numeric|min:0',
+            'lines.*.case_rate' => 'nullable|numeric|min:0',
+            'retailer_id' => 'nullable|integer',
+            'payment' => 'sometimes|array',
+            'payment.cash' => 'nullable|numeric|min:0',
+            'payment.online' => 'nullable|numeric|min:0',
+            'payment.cheque' => 'nullable|numeric|min:0',
+            'payment.other' => 'nullable|numeric|min:0',
+        ]);
 
-                $currentExtra = DB::table('user_sales_order_extra_details')
-                    ->where('order_id', $orderId)
-                    ->first();
+        $result = app(OrderEditService::class)->vanSaleUpdate([
+            'order_id' => $orderId,
+            'dealer_id' => $dealer,
+            'company_id' => $company,
+            'user_id' => $userId,
+            'ip' => $ip,
+            'lines' => $data['lines'],
+            'retailer_id' => $data['retailer_id'] ?? null,
+            'payment' => $data['payment'] ?? null,
+        ]);
 
-                // Company 309: block retailer change when payment exists
-                $submittedRetailerId = (int) ($data['retailer_id'] ?? $order->retailer_id);
-                if ($company === 309 && $currentPayment && $submittedRetailerId !== (int) $order->retailer_id) {
-                    throw new \RuntimeException('COMPANY_309_RETAILER_BLOCKED');
-                }
+        return response()->json($result);
+    }
+    public function vanLoadUpdate(Request $request, string $vanSaleOrderId)
+    {
+        ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
+        $userId = (int) ($request->user()->id ?? 0);
+        $ip = $request->ip();
 
-                // Calculate new net value using order-creation formula
-                // Line Gross Value = (rate × quantity[pcs]) + (case_rate × case_quantity[order_qty])
-                // Gross Sale Value = SUM(Line Gross Value)
-                // Total Sale Value = Gross Sale Value - Discount
-                $oldNetValue = (float) $order->total_sale_value;
-                $newOrderValue = 0;
-                foreach ($validatedLines as $line) {
-                    $rate = $line['rate'];
-                    $caseRate = $line['case_rate'];
-                    $qty = $line['quantity'];      // pcs quantity
-                    $caseQty = $line['order_qty']; // case quantity
-                    $newOrderValue += round($rate * $qty + $caseRate * $caseQty, 2);
-                }
-                $newNetValue = round($newOrderValue - $newDiscount, 2);
+        $result = app(\App\Services\OrderEditService::class)->vanLoadUpdate([
+            'van_sale_order_id' => $vanSaleOrderId,
+            'dealer_id'         => $dealer,
+            'company_id'        => $company,
+            'user_id'           => $userId,
+            'ip'                => $ip,
+            'lines'             => $request->input('lines', []),
+        ]);
 
-                // Calculate new due
-                $oldDue = (float) ($currentPayment->credit_amount ?? 0);
-                $newDue = round($oldDue + ($newNetValue - $oldNetValue), 2);
-                if ($newDue < 0) {
-                    throw new \RuntimeException('NEGATIVE_DUE:' . json_encode([
-                        'original_due' => $oldDue,
-                        'original_total_sale_value' => $oldNetValue,
-                        'new_total_sale_value' => $newNetValue,
-                        'resulting_due' => $newDue,
-                    ]));
-                }
-
-                // Payment split validation (amount already stores total collection; not double-counted)
-                if ($currentPayment) {
-                    $oldTotal = (float) ($currentPayment->amount ?? 0);
-                    $total = round($cash + $online + $cheque + $other, 2);
-                    if (abs($total - $oldTotal) > 0.01) {
-                        throw new \RuntimeException('PAYMENT_MISMATCH:' . json_encode([
-                            'old_total_collection' => $oldTotal,
-                            'entered_total_collection' => $total,
-                            'cash' => $cash,
-                            'online' => $online,
-                            'cheque' => $cheque,
-                            'other' => $other,
-                        ]));
-                    }
-                }
-
-                // No-change detection: compare all relevant fields against locked state
-                $hasChange = false;
-                $submittedUserId = (int) ($data['user_id'] ?? $order->user_id);
-                if ($submittedRetailerId !== (int) $order->retailer_id) $hasChange = true;
-                if ($submittedUserId !== (int) $order->user_id) $hasChange = true;
-                if (abs(round($newDiscount, 2) - round((float) $order->discount, 2)) > 0.01) $hasChange = true;
-                if (count($validatedLines) !== $currentDetails->count()) $hasChange = true;
-                foreach ($validatedLines as $line) {
-                    $currentLine = $currentDetails->firstWhere('id', $line['detail_id']);
-                    if (!$currentLine) { $hasChange = true; break; }
-                    if ((int) $line['order_qty'] !== (int) $currentLine->case_quantity) { $hasChange = true; break; }
-                    if ((int) $line['quantity'] !== (int) $currentLine->quantity) { $hasChange = true; break; }
-                    if ((int) $line['free_qty'] !== (int) $currentLine->scheme_qty) { $hasChange = true; break; }
-                    if (abs(round($line['rate'], 2) - round((float) $currentLine->rate, 2)) > 0.01) { $hasChange = true; break; }
-                    if (abs(round($line['case_rate'], 2) - round((float) $currentLine->case_rate, 2)) > 0.01) { $hasChange = true; break; }
-                }
-                if ($currentPayment) {
-                    if (abs(round($cash, 2) - round((float) $currentPayment->cash_amount, 2)) > 0.01) $hasChange = true;
-                    if (abs(round($online, 2) - round((float) $currentPayment->online_amount, 2)) > 0.01) $hasChange = true;
-                    if (abs(round($cheque, 2) - round((float) $currentPayment->cheque_amount, 2)) > 0.01) $hasChange = true;
-                    if (abs(round($other, 2) - round((float) $currentPayment->adujment_amount, 2)) > 0.01) $hasChange = true;
-                }
-
-                if (!$hasChange) {
-                    throw new \RuntimeException('NO_CHANGES');
-                }
-
-                // Capture before state
-                $beforeJson = json_encode([
-                    'order' => (array) $order,
-                    'details' => $currentDetails->toArray(),
-                    'payment' => $currentPayment ? (array) $currentPayment : null,
-                    'extra' => $currentExtra ? (array) $currentExtra : null,
-                ]);
-
-                // 1. Insert order_edits
-                $editId = DB::table('order_edits')->insertGetId([
-                    'company_id' => $company,
-                    'dealer_id' => $dealer,
-                    'order_id' => $orderId,
-                    'edited_by' => $user->id ?? 0,
-                    'edited_at' => now(),
-                    'ip' => $request->ip(),
-                    'before_json' => $beforeJson,
-                    'after_json' => '{}',
-                ]);
-
-                // 2. Update user_sales_order
-                $retailerId = (int) ($data['retailer_id'] ?? $order->retailer_id);
-                $userId = (int) ($data['user_id'] ?? $order->user_id);
-                $locationId = (int) ($data['location_id'] ?? $order->location_id);
-
-                if ($retailerId !== (int) $order->retailer_id) {
-                    $retailer = DB::table('retailer')->where('id', $retailerId)->first();
-                    if ($retailer) $locationId = (int) $retailer->location_id;
-                }
-
-                DB::table('user_sales_order')->where('order_id', $orderId)->update([
-                    'retailer_id' => $retailerId,
-                    'location_id' => $locationId,
-                    'user_id' => $userId,
-                    'discount' => $newDiscount,
-                    'total_sale_value' => $newNetValue,
-                    'amount' => $newOrderValue,
-                ]);
-
-                // 3. Update user_sales_order_details
-                foreach ($validatedLines as $line) {
-                    $productId = $line['product_id'];
-                    $detailId = $line['detail_id'];
-                    $orderQty = $line['order_qty'];
-                    $freeQty = $line['free_qty'];
-                    $rate = $line['rate'];
-                    $caseRate = $line['case_rate'];
-                    $quantity = $line['quantity'];
-
-                    if ($detailId) {
-                        DB::table('user_sales_order_details')
-                            ->where('id', $detailId)
-                            ->where('order_id', $orderId)
-                            ->update([
-                                'product_id' => $productId,
-                                'case_quantity' => $orderQty,
-                                'scheme_qty' => $freeQty,
-                                'rate' => $rate,
-                                'case_rate' => (string) $caseRate,
-                                'quantity' => $quantity,
-                            ]);
-                    }
-                }
-
-                // 4. Van orders: update fullfillment_order
-                if (!empty($vanOrderId)) {
-                    DB::table('fullfillment_order')
-                        ->where('order_id', $orderId)
-                        ->update([
-                            'retailer_id' => $retailerId,
-                            'user_id' => $userId,
-                        ]);
-                }
-
-                // 5. Van balance: add back old, subtract new (skip company 323)
-                if (!empty($vanOrderId) && $company !== 323) {
-                    $logCols = \Schema::getColumnListing('van_sale_payment_details_log');
-                    foreach ($currentDetails as $oldLine) {
-                        $productId = (int) $oldLine->product_id;
-                        $oldCaseQty = (float) $oldLine->case_quantity;
-                        $oldProdQty = (float) $oldLine->quantity;
-                        $oldSchemeQty = (float) $oldLine->scheme_qty;
-
-                        $qpc = (int) DB::table('catalog_product')->where('id', $productId)->value('quantity_per_case');
-                        if ($qpc <= 0) $qpc = 1;
-
-                        $oldDeduct = $oldCaseQty + ($oldProdQty / $qpc) + $oldSchemeQty;
-
-                        $newLine = null;
-                        foreach ($validatedLines as $nl) {
-                            if ((int) $nl['product_id'] === $productId) {
-                                $newLine = $nl;
-                                break;
-                            }
-                        }
-
-                        $newCaseQty = $newLine ? (int) ($newLine['order_qty'] ?? 0) : 0;
-                        $newProdQty = $newLine ? (int) ($newLine['quantity'] ?? 0) : 0;
-                        $newSchemeQty = $newLine ? (int) ($newLine['free_qty'] ?? 0) : 0;
-
-                        $newDeduct = $newCaseQty + ($newProdQty / $qpc) + $newSchemeQty;
-
-                        $diff = $oldDeduct - $newDeduct;
-
-                        if (abs($diff) > 0.005) {
-                            $currentCases = DB::table('ss_van_sales_order_details')
-                                ->where('order_id', $vanOrderId)
-                                ->where('product_id', $productId)
-                                ->where('company_id', $company)
-                                ->lockForUpdate()
-                                ->first();
-
-                            if ($currentCases) {
-                                $oldCases = !empty($currentCases->cases) ? (float) $currentCases->cases : 0;
-                                $newCases = round($oldCases + $diff, 2);
-
-                                if ($newCases < 0) {
-                                    throw new \RuntimeException('Van balance would go below zero for product ' . $productId);
-                                }
-
-                                DB::table('ss_van_sales_order_details')
-                                    ->where('order_id', $vanOrderId)
-                                    ->where('product_id', $productId)
-                                    ->update([
-                                        'cases' => (string) $newCases,
-                                    ]);
-                            }
-                        }
-                    }
-                }
-
-                // 6. Payment update
-                if ($currentPayment) {
-                    $credit = $newDue;
-
-                    $oldPayment = (array) $currentPayment;
-
-                    DB::table('van_sale_payment_details')
-                        ->where('order_id', $orderId)
-                        ->where('company_id', $company)
-                        ->update([
-                            'cash_amount' => (string) $cash,
-                            'online_amount' => (string) $online,
-                            'cheque_amount' => (int) $cheque,
-                            'adujment_amount' => (string) $other,
-                            'credit_amount' => (string) $credit,
-                            'retailer_id' => (string) $retailerId,
-                            'amount' => (int) round($cash + $online + $cheque + $other),
-                        ]);
-
-                    if ($company === 309) {
-                        DB::table('van_sale_payment_details')
-                            ->where('order_id', $orderId)
-                            ->update([
-                                'order_due' => $newDue,
-                            ]);
-                    }
-
-                    // Insert payment log with delta amounts
-                    $paymentRow = DB::table('van_sale_payment_details')
-                        ->where('order_id', $orderId)
-                        ->where('company_id', $company)
-                        ->first();
-
-                    if ($paymentRow) {
-                        $d = (array) $paymentRow;
-                        $d['payment_id'] = $paymentRow->id;
-                        unset($d['id']);
-                        $d['amount'] = (int) round($newNetValue - (float) $order->total_sale_value);
-                        $d['cash_amount'] = $cash - (float) $oldPayment['cash_amount'];
-                        $d['online_amount'] = $online - (float) $oldPayment['online_amount'];
-                        $d['cheque_amount'] = $cheque - (float) $oldPayment['cheque_amount'];
-                        $d['other_amount'] = $other - (float) ($oldPayment['other_amount'] ?? $oldPayment['adujment_amount'] ?? 0);
-                        $d['adujment_amount'] = (string) round($newDue - $oldDue, 2);
-                        $d['flag'] = 'order_edit';
-                        $d['updated_by'] = $user->id ?? 0;
-                        $d['vehicle_id'] = null;
-                        $d['updated_at'] = date('Y-m-d H:i:s');
-
-                        DB::table('van_sale_payment_details_log')
-                            ->insert(array_intersect_key($d, array_flip($logCols)));
-                    }
-                }
-
-                // 7. Company 309: update credit_amount on order
-                if ($company === 309) {
-                    DB::table('user_sales_order')
-                        ->where('order_id', $orderId)
-                        ->update([
-                            'credit_amount' => $newDue,
-                        ]);
-                }
-
-                // 8. Capture after state
-                $afterOrder = DB::table('user_sales_order')->where('order_id', $orderId)->first();
-                $afterDetails = DB::table('user_sales_order_details')->where('order_id', $orderId)->get();
-                $afterPayment = DB::table('van_sale_payment_details')->where('order_id', $orderId)->first();
-
-                $afterJson = json_encode([
-                    'order' => (array) $afterOrder,
-                    'details' => $afterDetails->toArray(),
-                    'payment' => $afterPayment ? (array) $afterPayment : null,
-                ]);
-
-                DB::table('order_edits')
-                    ->where('id', $editId)
-                    ->update(['after_json' => $afterJson]);
-
-                // 9. Write field-level logs
-                $orderFields = ['retailer_id', 'location_id', 'user_id', 'discount', 'total_sale_value', 'amount'];
-                foreach ($orderFields as $field) {
-                    $oldVal = $order->$field ?? null;
-                    $newVal = $afterOrder->$field ?? null;
-                    if ((string) $oldVal !== (string) $newVal) {
-                        DB::table('order_edit_logs')->insert([
-                            'order_edit_id' => $editId,
-                            'action' => 'edit',
-                            'revert_id' => null,
-                            'table_name' => 'user_sales_order',
-                            'row_id' => (string) $order->id,
-                            'field_name' => $field,
-                            'old_value' => (string) $oldVal,
-                            'new_value' => (string) $newVal,
-                            'created_at' => now(),
-                        ]);
-                    }
-                }
-
-                // Detail fields
-                foreach ($validatedLines as $line) {
-                    $detailId = $line['detail_id'];
-                    $currentLine = $currentDetails->firstWhere('id', $detailId);
-                    if ($currentLine) {
-                        $detailFields = ['product_id', 'case_quantity', 'scheme_qty', 'rate', 'case_rate', 'quantity'];
-                        foreach ($detailFields as $field) {
-                            $oldVal = $currentLine->$field ?? null;
-                            $fieldMap = ['case_quantity' => 'order_qty', 'scheme_qty' => 'free_qty'];
-                            $inputField = $fieldMap[$field] ?? $field;
-                            $newVal = $line[$inputField] ?? $oldVal;
-                            if ((string) $oldVal !== (string) $newVal) {
-                                DB::table('order_edit_logs')->insert([
-                                    'order_edit_id' => $editId,
-                                    'action' => 'edit',
-                                    'revert_id' => null,
-                                    'table_name' => 'user_sales_order_details',
-                                    'row_id' => (string) $detailId,
-                                    'field_name' => $field,
-                                    'old_value' => (string) $oldVal,
-                                    'new_value' => (string) $newVal,
-                                    'created_at' => now(),
-                                ]);
-                            }
-                        }
-                    }
-                }
-            });
-        } catch (\RuntimeException $e) {
-            $msg = $e->getMessage();
-            if ($msg === 'ORDER_NOT_FOUND') {
-                return $this->fail('Order not found.', 404, [
-                    'field' => 'order_id',
-                    'how_to_fix' => 'Verify the order ID.',
-                ]);
-            }
-            if ($msg === 'ALREADY_EDITED') {
-                return $this->fail('Order has already been edited.', 422, [
-                    'code' => 'ALREADY_EDITED',
-                    'field' => 'order_id',
-                    'how_to_fix' => 'An order can only be edited once.',
-                ]);
-            }
-            if ($msg === 'NO_CHANGES') {
-                return response()->json(['status' => true, 'message' => 'No changes detected.']);
-            }
-            if ($msg === 'COMPANY_309_RETAILER_BLOCKED') {
-                return $this->fail('Cannot change retailer when payment exists (Company 309).', 422, [
-                    'field' => 'retailer_id',
-                    'how_to_fix' => 'Keep the original retailer or remove the payment before changing retailer.',
-                ]);
-            }
-            if (str_starts_with($msg, 'NEGATIVE_DUE:')) {
-                $payload = json_decode(substr($msg, 13), true);
-                return $this->fail('Resulting due cannot be negative.', 422, [
-                    'code' => 'NEGATIVE_DUE',
-                    'field' => 'due',
-                    'how_to_fix' => 'Reduce the discount, reduce quantities or rates, or increase payment collection so the resulting due is zero or positive.',
-                    'details' => $payload,
-                ]);
-            }
-            if (str_starts_with($msg, 'PAYMENT_MISMATCH:')) {
-                $payload = json_decode(substr($msg, 17), true);
-                return $this->fail('Payment split must equal the old total collection.', 422, [
-                    'code' => 'PAYMENT_MISMATCH',
-                    'field' => 'payment',
-                    'how_to_fix' => 'Adjust Cash, Online, Cheque or Other/Adjustment so the total equals the original collection.',
-                    'details' => $payload,
-                ]);
-            }
-            if (str_starts_with($msg, 'Van balance would go below zero')) {
-                return $this->fail($msg, 422, [
-                    'code' => 'VAN_STOCK_INSUFFICIENT',
-                    'how_to_fix' => 'Reduce the quantity for the affected product so van balance stays zero or positive.',
-                ]);
-            }
-            throw $e;
-        } catch (\Throwable $e) {
-            \Log::error('Order edit failed: ' . $e->getMessage(), ['exception' => $e]);
-            return $this->fail('Could not update the order. Please try again later.', 500, [
-                'code' => 'SERVER_ERROR',
-                'how_to_fix' => 'Retry the operation or contact support if the issue persists.',
-            ]);
-        }
-
-        return response()->json(['status' => true, 'message' => 'Order updated successfully.']);
+        return response()->json($result);
     }
 
     public function revertRetailerWiseSale(Request $request, string $orderId)
     {
         ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
-        $user = $request->user();
+        $userId = (int) ($request->user()->id ?? 0);
+        $ip = $request->ip();
 
         $reason = $request->input('reason');
         if (!$reason) {
             return $this->fail('Revert reason is required.');
         }
 
-        $edit = DB::table('order_edits')
-            ->where('company_id', $company)
-            ->where('order_id', $orderId)
-            ->first();
+        $result = app(OrderEditService::class)->revert([
+            'order_id' => $orderId,
+            'dealer_id' => $dealer,
+            'company_id' => $company,
+            'user_id' => $userId,
+            'ip' => $ip,
+            'reason' => $reason,
+        ]);
 
-        if (!$edit) {
-            return $this->fail('No edit found for this order.');
+        return response()->json($result);
+    }
+
+    
+
+    private function paymentBlockReason(object $order, ?object $payment): ?string
+    {
+        if (!$payment) return 'This order has no payment to edit.';
+        if (\Carbon\Carbon::parse($order->date)->lt(now()->subDays(45)->startOfDay())) {
+            return 'Orders older than 45 days cannot be edited.';
         }
+        $edited = DB::table('order_edits')
+            ->where('company_id', $order->company_id)
+            ->where('order_id', $order->order_id)
+            ->exists();
 
-        $existingRevert = DB::table('order_edit_reverts')
-            ->where('order_edit_id', $edit->id)
-            ->first();
-
-        if ($existingRevert) {
-            return $this->fail('This edit has already been reverted.');
-        }
-
-        DB::transaction(function () use ($orderId, $dealer, $company, $user, $request, $edit, $reason) {
-            $beforeJson = json_encode([
-                'current_state' => 'before_revert',
-            ]);
-
-            $revertId = DB::table('order_edit_reverts')->insertGetId([
-                'order_edit_id' => $edit->id,
-                'reverted_by' => $user->id ?? 0,
-                'reverted_at' => now(),
-                'ip' => $request->ip(),
-                'reason' => $reason,
-                'before_json' => $beforeJson,
-                'after_json' => '{}',
-            ]);
-
-            // Restore from before_json
-            $beforeData = json_decode($edit->before_json, true);
-            if (isset($beforeData['order'])) {
-                $oldOrder = $beforeData['order'];
-                DB::table('user_sales_order')
-                    ->where('order_id', $orderId)
-                    ->update([
-                        'retailer_id' => $oldOrder['retailer_id'] ?? null,
-                        'location_id' => $oldOrder['location_id'] ?? null,
-                        'user_id' => $oldOrder['user_id'] ?? null,
-                        'discount' => $oldOrder['discount'] ?? 0,
-                        'total_sale_value' => $oldOrder['total_sale_value'] ?? 0,
-                        'amount' => $oldOrder['amount'] ?? 0,
-                    ]);
-            }
-
-            // Restore details
-            if (isset($beforeData['details'])) {
-                foreach ($beforeData['details'] as $detail) {
-                    DB::table('user_sales_order_details')
-                        ->where('id', $detail['id'])
-                        ->update([
-                            'product_id' => $detail['product_id'],
-                            'case_quantity' => $detail['case_quantity'],
-                            'scheme_qty' => $detail['scheme_qty'],
-                            'rate' => $detail['rate'],
-                            'case_rate' => $detail['case_rate'],
-                            'quantity' => $detail['quantity'],
-                        ]);
-                }
-            }
-
-            // Restore payment
-            if (isset($beforeData['payment']) && $beforeData['payment']) {
-                $oldPay = $beforeData['payment'];
-                DB::table('van_sale_payment_details')
-                    ->where('order_id', $orderId)
-                    ->update([
-                        'cash_amount' => $oldPay['cash_amount'] ?? null,
-                        'online_amount' => $oldPay['online_amount'] ?? null,
-                        'cheque_amount' => $oldPay['cheque_amount'] ?? 0,
-                        'adujment_amount' => $oldPay['adujment_amount'] ?? null,
-                        'credit_amount' => $oldPay['credit_amount'] ?? null,
-                        'retailer_id' => $oldPay['retailer_id'] ?? null,
-                    ]);
-            }
-
-            // Update revert after_json
-            $afterOrder = DB::table('user_sales_order')->where('order_id', $orderId)->first();
-            DB::table('order_edit_reverts')
-                ->where('id', $revertId)
-                ->update(['after_json' => json_encode(['order' => (array) $afterOrder])]);
-
-            $orderRow = DB::table('user_sales_order')
-                ->where('order_id', $orderId)
-                ->where('dealer_id', $dealer)
-                ->where('company_id', $company)
-                ->first();
-            if (!$orderRow) return $this->fail('Order not found.', 404);
-
-            // Write revert logs
-            DB::table('order_edit_logs')->insert([
-                'order_edit_id' => $edit->id,
-                'action' => 'revert',
-                'revert_id' => $revertId,
-                'table_name' => 'user_sales_order',
-                'row_id' => (string) ($orderRow->id ?? $orderId),
-                'field_name' => 'revert',
-                'old_value' => 'edited',
-                'new_value' => 'reverted',
-                'created_at' => now(),
-            ]);
-        });
-
-        return response()->json(['status' => true, 'message' => 'Order reverted successfully.']);
+        return $edited ? 'This order has already been edited once.' : null;
     }
 
     public function retailerWiseSaleEditData(Request $request, string $orderId)
     {
         ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
 
-        $order = DB::table('user_sales_order as o')
-            ->join('retailer as r', 'r.id', '=', 'o.retailer_id')
-            ->leftJoin('user_sales_order_extra_details as e', 'e.order_id', '=', 'o.order_id')
-            ->where('o.order_id', $orderId)
-            ->where('o.dealer_id', $dealer)
-            ->where('o.company_id', $company)
-            ->select('o.*', 'r.name as retailer_name', 'r.location_id as retailer_location_id', 'e.van_sale_order_id')
+        $order = DB::table('user_sales_order')
+            ->where('order_id', $orderId)->where('dealer_id', $dealer)->where('company_id', $company)
             ->first();
+        abort_if(!$order, 404, 'Order not found.');
 
-        if (!$order) {
-            return $this->fail('Order not found.', 404);
-        }
+        $extra = DB::table('user_sales_order_extra_details')->where('order_id', $orderId)->first();
+        $vanSaleOrderId = (string) ($extra->van_sale_order_id ?? '');
+        $isVanSale = $vanSaleOrderId !== '' && $vanSaleOrderId !== '0';
 
-        $details = DB::table('user_sales_order_details as sod')
-            ->join('catalog_product as cp', 'cp.id', '=', 'sod.product_id')
-            ->where('sod.order_id', $orderId)
-            ->where('sod.company_id', $company)
-            ->orderBy('sod.id')
-            ->select('sod.id', 'sod.product_id', 'cp.name as sku', 'sod.case_quantity', 'sod.case_rate', 'sod.rate', 'sod.quantity', 'sod.scheme_qty', 'sod.product_discount')
-            ->get();
+        $fulfillmentOrder = DB::table('fullfillment_order')->where('order_id', $orderId)->first();
+        $fullfilmentType = (int) ($fulfillmentOrder->fullfilment_type ?? 0);
+        $orderType = $isVanSale || $fullfilmentType === 1 ? 'van' : 'sfa';
 
         $payment = DB::table('van_sale_payment_details')
-            ->where('order_id', $orderId)
-            ->where('company_id', $company)
+            ->where('order_id', $orderId)->where('company_id', $company)
             ->first();
+        $reason = $this->paymentBlockReason($order, $payment);
 
-        // Check edit eligibility
-        $alreadyEdited = DB::table('order_edits')->where('company_id', $company)->where('order_id', $orderId)->exists();
-        $orderDate = \Carbon\Carbon::parse($order->date);
-        $daysOld = $orderDate->diffInDays(now(), true);
-        $editable = !$alreadyEdited && $daysOld <= 45;
-        $reason = null;
-        if ($alreadyEdited) $reason = 'Order has already been edited.';
-        elseif ($daysOld > 45) $reason = 'Order is older than 45 days.';
+        $amounts = [];
+        foreach (self::PAY_COLS as $mode => $col) {
+            $amounts[$mode] = round((float) ($payment->$col ?? 0), 2);
+        }
 
-        // Retailer options
+        // ── SFA product lines (ordered vs fulfilled) ─────────────────────
+        $productLines = [];
+        $sfaEditable = false;
+        $sfaReason = null;
+        if ($orderType === 'sfa') {
+            $sfaEditable = $reason === null; // 45-day + one-edit
+            if (!$sfaEditable) {
+                $sfaReason = $reason;
+            }
+            $fulfillmentRowExists = (bool) $fulfillmentOrder;
+            if (!$fulfillmentRowExists) {
+                $sfaEditable = false;
+                $sfaReason = 'No fulfilment row for this order. Nothing to edit.';
+            }
+
+            $ordered = DB::table('user_sales_order_details as sod')
+                ->join('catalog_product as cp', 'cp.id', '=', 'sod.product_id')
+                ->where('sod.order_id', $orderId)
+                ->select('sod.product_id', 'cp.name as product_name', 'sod.quantity as ordered_qty', 'sod.case_quantity as ordered_cases', 'cp.quantity_per_case as qpc')
+                ->orderBy('sod.id')->get();
+
+            $current = DB::table('fullfillment_order_details')
+                ->where('order_id', $orderId)->get()->keyBy('product_id');
+
+            foreach ($ordered as $d) {
+                $pid = (int) $d->product_id;
+                $cur = $current[$pid] ?? null;
+                $productLines[] = [
+                    'product_id' => $pid,
+                    'product_name' => $d->product_name,
+                    'ordered_qty' => (float) $d->ordered_qty,
+                    'ordered_cases' => (float) $d->ordered_cases,
+                    'quantity_per_case' => (float) ($d->qpc ?? 0),
+                    'fulfilled_qty' => $cur ? (float) ($cur->product_fullfiment_qty ?? 0) : 0,
+                    'fulfilled_cases' => $cur ? (float) ($cur->product_fullfiment_cases ?? 0) : 0,
+                ];
+            }
+        }
+
+        // ── Van Sale product lines (editable qty/cases/scheme/rate/case_rate) ──
+        $vanProductLines = [];
+        $vanEditable = false;
+        $vanReason = null;
+        if ($orderType === 'van') {
+            $vanEditable = $reason === null; // 45-day + one-edit
+            if (!$vanEditable) {
+                $vanReason = $reason;
+            }
+            $ordered = DB::table('user_sales_order_details as sod')
+                ->join('catalog_product as cp', 'cp.id', '=', 'sod.product_id')
+                ->where('sod.order_id', $orderId)
+                ->select('sod.product_id', 'cp.name as product_name', 'sod.quantity', 'sod.case_quantity',
+                    'sod.scheme_qty', 'sod.rate', 'sod.case_rate', 'cp.quantity_per_case as qpc')
+                ->orderBy('sod.id')->get();
+
+            $loadDetails = DB::table('ss_van_sales_order_details')
+                ->where('order_id', $vanSaleOrderId)
+                ->where('company_id', $company)
+                ->get()->keyBy('product_id');
+
+            foreach ($ordered as $d) {
+                $pid = (int) $d->product_id;
+                $loadCase = $loadDetails[$pid] ?? null;
+                $vanProductLines[] = [
+                    'product_id' => $pid,
+                    'product_name' => $d->product_name,
+                    'quantity' => (float) $d->quantity,
+                    'case_quantity' => (float) $d->case_quantity,
+                    'scheme_qty' => (float) $d->scheme_qty,
+                    'rate' => (float) $d->rate,
+                    'case_rate' => (float) $d->case_rate,
+                    'quantity_per_case' => (float) ($d->qpc ?? 0),
+                    'load_cases_remaining' => $loadCase ? (float) $loadCase->cases : 0,
+                ];
+            }
+        }
+
+        // ── Retailer options for dropdown ─────────────────────────────────
         $retailers = DB::table('retailer')
-            ->join('dealer_location_rate_list','dealer_location_rate_list.location_id','=','retailer.location_id')
+            ->join('dealer_location_rate_list', 'dealer_location_rate_list.location_id', '=', 'retailer.location_id')
             ->where('dealer_location_rate_list.dealer_id', $dealer)
-            ->where('retailer.company_id',$company)
+            ->where('retailer.company_id', $company)
             ->select('retailer.id', 'retailer.name')
-            ->groupBy('retailer.id')
+            ->groupBy('retailer.id', 'retailer.name')
             ->orderBy('retailer.name')
             ->get();
 
-        // SKU options
-        $skus = DB::table('catalog_product as cp')
-            ->join('catalog_2 as c2', 'c2.id', '=', 'cp.catalog_id')
-            ->select('cp.id', 'cp.name as sku', 'c2.name as product')
-            ->where('cp.company_id',$company)
-            ->orderBy('cp.name')
-            ->get();
-
-        // Order By users
-        $users = DB::table('person')
-            ->join('dealer_location_rate_list','dealer_location_rate_list.user_id','=','person.id')
-            ->where('dealer_location_rate_list.dealer_id', $dealer)
-            ->where('person.company_id',$company)
-            ->select('person.id', DB::raw("CONCAT_WS(' ', first_name, NULLIF(middle_name, ''), last_name) as name"))
-            ->orderBy('first_name')
-            ->get();
-
-        // Van load options (for van orders)
-        $vanLoads = [];
-        if ($order->van_sale_order_id) {
-            $vanLoads = DB::table('ss_van_sales_order')
-                ->where('dealer_id', $dealer)
-                ->where('company_id', $company)
-                ->select('order_id', 'sale_date', 'vehicle_number')
-                ->orderByDesc('sale_date')
-                ->get();
-        }
-
         return $this->ok([
-            'order' => $order,
-            'details' => $details,
-            'payment' => $payment,
-            'editable' => $editable,
+            'order_id' => $orderId,
+            'order_type' => $orderType,
+            'editable' => $reason === null,
             'reason' => $reason,
-            'retailers' => $retailers,
-            'skus' => $skus,
-            'users' => $users,
-            'vanLoads' => $vanLoads,
+            'sfa_editable' => $sfaEditable,
+            'sfa_reason' => $sfaReason,
+            'van_editable' => $vanEditable,
+            'van_reason' => $vanReason,
+            'van_retailers' => $retailers,
+            'van_product_lines' => $vanProductLines,
+            'payment' => $amounts,
+            'product_lines' => $productLines,
         ]);
     }
-
     public function retailerWise(Request $request)
     {
         ['dealer_id' => $dealer] = $this->scope($request);

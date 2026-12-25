@@ -1127,7 +1127,18 @@ class MainReportApiController extends Controller
 
         $details     = VanSalesOrderDetail::getVanSalesOrderDetails($orderIds, $company_id);
         $secondary   = Secondary_Sale::getSecondarySale($orderIds, $company_id);
-        $fulfillment = FulfillmentData::getFullfillmentData($orderIds);
+        $fulfillment = DB::table('fullfillment_order')
+            ->join('fullfillment_order_details', 'fullfillment_order_details.order_id', '=', 'fullfillment_order.order_id')
+            ->whereIn('fullfillment_order.van_order_id', $orderIds)
+            ->select(
+                'fullfillment_order.van_order_id as order_id',
+                'fullfillment_order_details.product_id',
+                DB::raw('SUM(fullfillment_order_details.product_fullfiment_cases) as total_cases'),
+                DB::raw('SUM(fullfillment_order_details.product_fullfiment_qty) as total_pieces'),
+                DB::raw('ROUND(SUM((fullfillment_order_details.product_rate*fullfillment_order_details.product_fullfiment_qty)+(fullfillment_order_details.product_case_rate*fullfillment_order_details.product_fullfiment_cases)),2) as total_sale')
+            )
+            ->groupBy('fullfillment_order.van_order_id', 'fullfillment_order_details.product_id')
+            ->get();
 
         $reportData  = [];
         $orderHeader = $orders->keyBy('order_id');
@@ -1239,7 +1250,18 @@ class MainReportApiController extends Controller
 
         $details     = VanSalesOrderDetail::getVanSalesOrderDetails($orderIds, $company_id);
         $secondary   = Secondary_Sale::getSecondarySale($orderIds, $company_id);
-        $fulfillment = FulfillmentData::getFullfillmentData($orderIds);
+        $fulfillment = DB::table('fullfillment_order')
+            ->join('fullfillment_order_details', 'fullfillment_order_details.order_id', '=', 'fullfillment_order.order_id')
+            ->whereIn('fullfillment_order.van_order_id', $orderIds)
+            ->select(
+                'fullfillment_order.van_order_id as order_id',
+                'fullfillment_order_details.product_id',
+                DB::raw('SUM(fullfillment_order_details.product_fullfiment_cases) as total_cases'),
+                DB::raw('SUM(fullfillment_order_details.product_fullfiment_qty) as total_pieces'),
+                DB::raw('ROUND(SUM((fullfillment_order_details.product_rate*fullfillment_order_details.product_fullfiment_qty)+(fullfillment_order_details.product_case_rate*fullfillment_order_details.product_fullfiment_cases)),2) as total_sale')
+            )
+            ->groupBy('fullfillment_order.van_order_id', 'fullfillment_order_details.product_id')
+            ->get();
         $payments    = VanSalePaymentData::getVanSalePaymentData($orderIds, $company_id)->keyBy('van_sale_order_id');
 
         $orderHeader = $orders->keyBy('order_id');
@@ -1308,8 +1330,10 @@ class MainReportApiController extends Controller
             if (isset($payments[$order_id])) {
                 $reportData[$key]['cash']             = $payments[$order_id]->cash ?? 0;
                 $reportData[$key]['online']           = $payments[$order_id]->upi ?? 0;
-                $reportData[$key]['total_collection'] = ($payments[$order_id]->cash ?? 0) + ($payments[$order_id]->upi ?? 0) + ($payments[$order_id]->credit ?? 0);
-                $reportData[$key]['outstanding']      = $reportData[$key]['sale_value'] - $reportData[$key]['total_collection'];
+                $reportData[$key]['cheque']           = $payments[$order_id]->cheque ?? 0;
+                $reportData[$key]['other']            = $payments[$order_id]->other ?? 0;
+                $reportData[$key]['total_collection'] = ($payments[$order_id]->cash ?? 0) + ($payments[$order_id]->upi ?? 0) + ($payments[$order_id]->cheque ?? 0) + ($payments[$order_id]->other ?? 0);
+                $reportData[$key]['outstanding']      = $payments[$order_id]->credit ?? 0;
             }
         }
 
@@ -1377,7 +1401,7 @@ class MainReportApiController extends Controller
             ->groupBy(['order_id', 'product_id']);
 
         $payments = VanSalePaymentData::getVanSalePaymentData($orderIds, $company_id)
-            ->keyBy('order_id');
+            ->keyBy('van_sale_order_id');
 
         $orderHeader = $orders->keyBy('order_id');
 
