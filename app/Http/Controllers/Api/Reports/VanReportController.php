@@ -1411,6 +1411,7 @@ class VanReportController extends Controller
             'sfa_reason' => $sfaReason,
             'van_editable' => $vanEditable,
             'van_reason' => $vanReason,
+            'retailer_id' => (int) ($order->retailer_id ?? 0),
             'van_retailers' => $retailers,
             'van_product_lines' => $vanProductLines,
             'payment' => $amounts,
