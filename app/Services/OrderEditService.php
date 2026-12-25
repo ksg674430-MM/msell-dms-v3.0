@@ -677,11 +677,10 @@ abort_if(!$load, 422, 'Van Sale load not found.');
                         ->update([
                             'quantity' => (int) $nl['quantity'],
                             'case_quantity' => $nl['case_quantity'],
-                            'scheme_qty' => (int) $nl['scheme_qty'],
-                            'updated_at' => now(),
+'scheme_qty' => (int) $nl['scheme_qty'],
                         ]);
-                } else {
-                    DB::table('user_sales_order_details')->insert([
+                    } else {
+                        DB::table('user_sales_order_details')->insert([
                         'order_id' => $orderId,
                         'product_id' => $pid,
                         'company_id' => $company,
@@ -691,7 +690,6 @@ abort_if(!$load, 422, 'Van Sale load not found.');
                         'rate' => $nl['rate'],
                         'case_rate' => $nl['case_rate'],
                         'status' => 0,
-                        'updated_at' => now(),
                     ]);
                 }
                 $fulRate = isset($currentFulfilment[$pid]) ? (float) ($currentFulfilment[$pid]->product_rate ?? $nl['rate']) : $nl['rate'];
