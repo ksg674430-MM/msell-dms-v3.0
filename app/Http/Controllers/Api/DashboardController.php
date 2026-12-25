@@ -59,13 +59,18 @@ class DashboardController extends Controller
         $month     = $request->input('date', date('Y-m'));
         $prevMonth = date('Y-m', strtotime($month . '-01 -1 month'));
 
+        [$name, $join, $known] = in_array(trim((string) $request->user()->rolename), ['DEPO', 'Depo'], true)
+            ? ['COALESCE(d.name, retailer.name)', 'LEFT JOIN retailer ON retailer.id = pc.retailer_id LEFT JOIN dealer d ON d.id = pc.distributor_id', 'AND COALESCE(d.id, retailer.id) IS NOT NULL']
+            : ['retailer.name', 'INNER JOIN retailer ON retailer.id = pc.retailer_id', ''];
+
         $list = fn (string $m) => DB::select(
-            "SELECT pc.id, retailer.name AS retailer_name, pc.total_amount AS amount,
+            "SELECT pc.id, {$name} AS retailer_name, pc.total_amount AS amount,
                     pc.pay_mode AS mode, DATE_FORMAT(pc.pay_date_time,'%Y-%m-%d') AS date
                FROM payment_collection pc
-               INNER JOIN retailer ON retailer.id = pc.retailer_id
+               {$join}
               WHERE pc.dealer_id = ?
                 AND DATE_FORMAT(pc.pay_date_time,'%Y-%m') = ?
+                {$known}
               ORDER BY pc.pay_date_time DESC, pc.id DESC",
             [$dealerId, $m]
         );

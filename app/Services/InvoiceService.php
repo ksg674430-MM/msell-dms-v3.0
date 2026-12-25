@@ -2,11 +2,14 @@
 
 namespace App\Services;
 
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 class InvoiceService
 {
+    public const BUYER = 'IF(ch_created_for_dealer_id > 0, ch_created_for_dealer_id, ch_retailer_id)';
+
     private const RECEIVED = 'The distributor has already received this invoice, so it cannot be edited, cancelled or deleted.';
 
     public function reason(string $invoiceId, int $dealerId): ?string
@@ -177,6 +180,49 @@ class InvoiceService
             }
         }
         return $found;
+    }
+
+    public function openDirectInvoices(int $dealerId): array
+    {
+        $invoices = DB::table('challan_order as co')
+            ->join('dealer as d', 'd.id', '=', 'co.ch_retailer_id')
+            ->where('co.ch_dealer_id', $dealerId)
+            ->where('co.payment_status', '!=', '1')
+            ->where('co.ch_created_for_dealer_id', 0)
+            ->get(['co.id', 'co.ch_no', 'co.ch_retailer_id', 'co.ch_created_for_dealer_id'])
+            ->all();
+
+        return array_map('strval', array_keys(array_filter($this->distributorOrders($invoices), fn ($found) => $found['buyer_id'] > 0)));
+    }
+
+    public function distributorInvoices(int $dealerId): Builder
+    {
+        return DB::table('challan_order')
+            ->where('ch_dealer_id', $dealerId)
+            ->where('payment_status', '!=', '1')
+            ->where(fn ($q) => $q->where('ch_created_for_dealer_id', '>', 0)->orWhereIn('id', $this->openDirectInvoices($dealerId)));
+    }
+
+    public function distributorOutstanding(int $dealerId, array $distributorIds): array
+    {
+        $invoices = $this->distributorInvoices($dealerId)
+            ->whereIn(DB::raw(self::BUYER), array_map('strval', $distributorIds))
+            ->selectRaw(self::BUYER . ' as buyer_id, SUM(remaining) as due')
+            ->groupBy('buyer_id')
+            ->pluck('due', 'buyer_id');
+
+        $oldDues = DB::table('old_payment_dues')
+            ->where('ch_dealer_id', $dealerId)
+            ->where('payment_status', '0')
+            ->whereIn('distributor_id', $distributorIds)
+            ->groupBy('distributor_id')
+            ->pluck(DB::raw('SUM(remaining)'), 'distributor_id');
+
+        $map = [];
+        foreach ($distributorIds as $id) {
+            $map[$id] = round((float) ($invoices[$id] ?? 0) + (float) ($oldDues[$id] ?? 0), 2);
+        }
+        return $map;
     }
 
     public function distributorOrder(object $invoice): array

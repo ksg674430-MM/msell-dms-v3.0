@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\InvoiceService;
 use App\Services\StockService;
 use App\Support\GstState;
 use Illuminate\Http\JsonResponse;
@@ -43,7 +44,7 @@ class BillingAgainstOrderController extends Controller
         ))->keyBy('order_id');
 
         $dealerIds = array_values(array_unique(array_map(fn ($o) => (int) $o->dealer_id, $orders)));
-        $outstanding = DB::table('challan_order')
+        $outstanding = !$ctx['super'] ? app(InvoiceService::class)->distributorOutstanding($ctx['dealer_id'], $dealerIds) : DB::table('challan_order')
             ->where('company_id', $ctx['company_id'])
             ->where('ch_dealer_id', $ctx['dealer_id'])
             ->whereIn('ch_created_for_dealer_id', $dealerIds)

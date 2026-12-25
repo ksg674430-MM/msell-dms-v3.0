@@ -129,7 +129,7 @@ class StockImportController extends Controller
             while (($row = fgetcsv($fh, 0, ',')) !== false) {
                 $rowNum++;
 
-                $row = array_pad(array_map(fn ($v) => trim((string) $v), $row), 9, '');
+                $row = array_pad(array_map(fn ($v) => trim((string) $v), $row), 10, '');
                 $num = fn ($v) => str_replace(',', '', $v);
 
                 $itemCode = $row[1];
@@ -138,6 +138,7 @@ class StockImportController extends Controller
                 $qty      = $num($row[5]);
                 $batchNo  = $row[6];
                 $mfgRaw   = $row[7];
+                $discRaw  = rtrim($num($row[9]), '% ');
 
                 if (($itemCode === '' && $row[8] === '') || $qty === '' || (is_numeric($qty) && (float) $qty == 0)) {
                     continue;
@@ -167,6 +168,11 @@ class StockImportController extends Controller
                     $errors[] = ['row' => $rowNum, 'reason' => 'MRP and Rate must be numbers.'];
                     continue;
                 }
+                if ($discRaw !== '' && (!is_numeric($discRaw) || (float) $discRaw < 0 || (float) $discRaw > 100)) {
+                    $errors[] = ['row' => $rowNum, 'reason' => "Disc % must be between 0 and 100: {$row[9]}"];
+                    continue;
+                }
+                $discountPer = round((float) $discRaw, 2);
                 if ($batchNo === '') {
                     $errors[] = ['row' => $rowNum, 'reason' => 'Batch No is required (use BD123 if you have none).'];
                     continue;
@@ -184,25 +190,31 @@ class StockImportController extends Controller
 
                 DB::insert(
                     "INSERT INTO opening_stocks
-                        (product_id, batch_no, rate, dealer_rate, mrp,
+                        (product_id, batch_no, rate, dealer_rate, discount_per, mrp,
                          person_id, csa_id, dealer_id, qty,
                          salable_damage, nonsalable_damage, remaining,
                          mfg, expire, date, pr_rate, company_id,
                          action, sync_status, update_date_time)
                      VALUES
-                        (?, ?, ?, ?, ?,
+                        (?, ?, ?, ?, ?, ?,
                          ?, ?, ?, ?,
                          0, 0, ?,
                          ?, ?, NOW(), ?, ?,
                          1, 1, NOW())
-                     ON DUPLICATE KEY UPDATE qty = qty + VALUES(qty), remaining = remaining + VALUES(remaining), update_date_time = NOW()",
+                     ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id), qty = qty + VALUES(qty), remaining = remaining + VALUES(remaining), update_date_time = NOW()",
                     [
-                        $productId, $batchNo, (float) $rate, (float) $rate, (float) $mrp,
+                        $productId, $batchNo, (float) $rate, (float) $rate, $discountPer, (float) $mrp,
                         $userId, $csaId, $dealerId, (float) $qty,
                         (float) $qty,
                         $mfgDate, $mfgDate, (float) $rate, $companyId,
                     ]
                 );
+
+                $savedDiscount = (float) DB::table('opening_stocks')->where('id', DB::getPdo()->lastInsertId())->value('discount_per');
+                if (abs($savedDiscount - $discountPer) > 0.001) {
+                    $errors[] = ['row' => $rowNum, 'reason' => "This product already has opening stock for the same MRP, Batch No and Mfg Date with Disc % {$savedDiscount}. Use the same Disc %, or a different Batch No."];
+                    continue;
+                }
 
                 app(StockService::class)->receive(
                     $dealerId, (int) $productId, (string) $batchNo, (string) $mfgDate, (float) $mrp, (float) $qty,

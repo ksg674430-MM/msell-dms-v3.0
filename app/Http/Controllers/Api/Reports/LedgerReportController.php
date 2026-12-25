@@ -177,20 +177,28 @@ class LedgerReportController extends Controller
         [$from, $to] = $this->dateRange($request);
         ['dealer_id' => $dealer] = $this->scope($request);
 
+        $depo = in_array(trim((string) $request->user()->rolename), ['DEPO', 'Depo'], true);
+
         $q = DB::table('payment_collection as pc')
-            ->join('retailer as r', 'r.id', '=', 'pc.retailer_id')
+            ->join('retailer as r', 'r.id', '=', 'pc.retailer_id', $depo ? 'left' : 'inner')
             ->where('pc.dealer_id', $dealer)
             ->whereDate('pc.pay_date_time', '>=', $from)->whereDate('pc.pay_date_time', '<=', $to);
 
+        if ($depo) {
+            $q->leftJoin('dealer as d', 'd.id', '=', 'pc.distributor_id')
+                ->where(fn ($w) => $w->whereNotNull('r.id')->orWhereNotNull('d.id'));
+            if ($request->filled('distributor_id')) $q->where('pc.distributor_id', $request->distributor_id);
+        }
         if ($request->filled('retailer_id')) $q->where('pc.retailer_id', $request->retailer_id);
 
+        $name = $depo ? 'COALESCE(d.name, r.name)' : 'r.name';
         $rows = $q->select(
-                'pc.id as pid', 'r.id as rid', 'r.name',
+                'pc.id as pid', 'r.id as rid', DB::raw("{$name} as name"),
                 'pc.total_amount as amount',
                 DB::raw("DATE_FORMAT(pc.pay_date_time,'%d-%b-%Y') as rdate"),
                 'pc.pay_mode', 'pc.bank_name', 'pc.chq_no', 'pc.chq_date', 'pc.reciept_no'
             )
-            ->orderBy('r.name')->orderBy('pc.pay_date_time')->get();
+            ->orderBy('name')->orderBy('pc.pay_date_time')->get();
 
         return $this->ok($rows, ['from' => $from, 'to' => $to]);
     }
