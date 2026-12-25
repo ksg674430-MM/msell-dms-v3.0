@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\InvoiceService;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -40,7 +42,20 @@ class DealerPaymentController extends Controller
 
     $dealer = $dealer_id ? DB::table('dealer')->where('id', $dealer_id)->first() : null;
 
+    $depo        = in_array(trim((string) ($user->rolename ?? '')), ['DEPO', 'Depo'], true);
+    $distributor = $request->input('party') === 'distributor';
+    if ($distributor && (!$depo || (int) $user->csa_id <= 0)) {
+        abort(response()->json(['status' => false, 'message' => 'Distributor payments are only for super stockist logins.'], 403));
+    }
+
     return [
+        'depo'          => $depo,
+        'distributor'   => $distributor,
+        'party'         => $distributor ? 'Distributor' : 'Retailer',
+        'party_table'   => $distributor ? 'dealer' : 'retailer',
+        'invoice_party' => $distributor ? InvoiceService::BUYER : 'ch_retailer_id',
+        'dues_party'    => $distributor ? 'distributor_id' : 'ch_retailer_id',
+        'payment_party' => $distributor ? 'distributor_id' : 'retailer_id',
         'user'          => $user,
         'dealer'        => $dealer,
         'dealer_id'     => $dealer_id,
@@ -53,6 +68,30 @@ class DealerPaymentController extends Controller
         'date'          => date('Y-m-d'),
     ];
 }
+
+    private function distributors(array $ctx): Builder
+    {
+        return DB::table('dealer')
+            ->where('csa_id', (int) $ctx['user']->csa_id)
+            ->where('company_id', $ctx['company_id'])
+            ->where('id', '!=', $ctx['dealer_id']);
+    }
+
+    private function openInvoices(array $ctx): Builder
+    {
+        $service = app(InvoiceService::class);
+        if ($ctx['distributor']) {
+            return $service->distributorInvoices((int) $ctx['dealer_id']);
+        }
+
+        $query = DB::table('challan_order')
+            ->where('ch_dealer_id', $ctx['dealer_id'])
+            ->where('payment_status', '!=', '1');
+
+        return $ctx['depo']
+            ? $query->where('ch_created_for_dealer_id', 0)->whereNotIn('id', $service->openDirectInvoices((int) $ctx['dealer_id']))
+            : $query;
+    }
     /* =========================================================
      |  OLD PAYMENT DUES
      | ========================================================= */
@@ -65,16 +104,18 @@ class DealerPaymentController extends Controller
         $ctx       = $this->context($request);
         $dealer_id = $ctx['dealer_id'];
 
-        $retailers = DB::table('retailer')
-            ->select('id', DB::raw("CONCAT(name, ' [', address, '] ') as name"))
-            ->where('dealer_id', $dealer_id)
-            ->where('retailer_status', '1')
+        $parties = $ctx['distributor']
+            ? $this->distributors($ctx)->where('dealer_status', 1)
+            : DB::table('retailer')->where('dealer_id', $dealer_id)->where('retailer_status', '1');
+
+        $retailers = $parties
+            ->select('id', DB::raw("CONCAT(name, ' [', COALESCE(address, ''), '] ') as name"))
             ->orderBy('name', 'ASC')
             ->get();
 
         return response()->json([
             'status'  => true,
-            'message' => 'Retailer list',
+            'message' => "{$ctx['party']} list",
             'data'    => [
                 'retailers' => $retailers,
             ],
@@ -91,25 +132,28 @@ class DealerPaymentController extends Controller
 
         $perPage = (int) ($request->perpage ?? 10);
 
+        $table = $ctx['party_table'];
+        $party = 'old_payment_dues.' . $ctx['dues_party'];
+
         $query = DB::table('old_payment_dues')
-            ->join('retailer', 'retailer.id', '=', 'old_payment_dues.ch_retailer_id')
+            ->join($table, "{$table}.id", '=', $party)
             ->select(
                 'old_payment_dues.id',
                 'old_payment_dues.ch_dealer_id',
-                'old_payment_dues.ch_retailer_id',
+                "{$party} as ch_retailer_id",
                 'old_payment_dues.amount',
                 'old_payment_dues.remaining',
                 'old_payment_dues.payment_status',
-                'retailer.name as retailer_name'
+                "{$table}.name as retailer_name"
             )
             ->where('old_payment_dues.ch_dealer_id', $dealer_id)
             ->where('old_payment_dues.payment_status', '0');
 
         if ($request->filled('retailer_id')) {
-            $query->where('old_payment_dues.ch_retailer_id', (string) $request->retailer_id);
+            $query->where($party, (string) $request->retailer_id);
         }
         if ($request->filled('name')) {
-            $query->where('retailer.name', 'LIKE', '%' . $request->name . '%');
+            $query->where("{$table}.name", 'LIKE', '%' . $request->name . '%');
         }
 
         $records = $query->orderBy('old_payment_dues.id', 'ASC')->paginate($perPage);
@@ -141,8 +185,7 @@ class DealerPaymentController extends Controller
         ]);
 
         $retailer_ids = array_map('strval', $request->retailer_id);
-        $own = DB::table('retailer')
-            ->where('dealer_id', $dealer_id)
+        $own = ($ctx['distributor'] ? $this->distributors($ctx) : DB::table('retailer')->where('dealer_id', $dealer_id))
             ->whereIn('id', $retailer_ids)
             ->pluck('id')
             ->map(fn ($v) => (string) $v)
@@ -150,7 +193,7 @@ class DealerPaymentController extends Controller
         if (array_diff($retailer_ids, $own)) {
             return response()->json([
                 'status'  => false,
-                'message' => 'Select retailers from your own retailer list.',
+                'message' => $ctx['distributor'] ? 'Select distributors from your own distributor list.' : 'Select retailers from your own retailer list.',
             ], 422);
         }
 
@@ -163,9 +206,11 @@ class DealerPaymentController extends Controller
                 $amount = $request->amount[$k] ?? 0;
 
                 $lastId = DB::table('old_payment_dues')->insertGetId([
+                    $ctx['dues_party'] => (string) $retailer_id,
+                ] + [
                     'company_id'     => $ctx['company_id'],
                     'ch_dealer_id'   => $dealer_id,
-                    'ch_retailer_id' => (string) $retailer_id,
+                    'ch_retailer_id' => 0,
                     'amount'         => $amount,
                     'remaining'      => $amount,
                     'payment_status' => '0',
@@ -231,11 +276,11 @@ class DealerPaymentController extends Controller
         $start = $request->filled('start') ? date('Y-m-d', strtotime($request->start)) : date('Y-m-d');
         $end   = $request->filled('end') ? date('Y-m-d', strtotime($request->end)) : $start;
 
-        $scope = function ($q, string $column) use ($request, $dealer_id) {
+        $scope = function ($q, string $column) use ($request, $dealer_id, $ctx) {
             if ($request->filled('retailer_id')) {
-                $q->where($column, (string) $request->retailer_id);
+                $q->where(DB::raw($column), (string) $request->retailer_id);
             }
-            if ($request->filled('location_id')) {
+            if (!$ctx['distributor'] && $request->filled('location_id')) {
                 $q->whereIn($column, DB::table('retailer')
                     ->where('dealer_id', $dealer_id)
                     ->where('location_id', $request->location_id)
@@ -244,22 +289,25 @@ class DealerPaymentController extends Controller
             return $q;
         };
 
-        $challan_ids = $scope(DB::table('challan_order')
-            ->where('ch_dealer_id', $dealer_id)
-            ->where('payment_status', '!=', '1')
+        ['invoice_party' => $invoice_party, 'dues_party' => $dues_party, 'payment_party' => $payment_party] = $ctx;
+        $invoices = $this->openInvoices($ctx);
+
+        $challan_ids = $scope((clone $invoices)
             ->whereDate('ch_date', '>=', $start)
-            ->whereDate('ch_date', '<=', $end), 'ch_retailer_id')
+            ->whereDate('ch_date', '<=', $end), $invoice_party)
+            ->selectRaw("{$invoice_party} as party_id")
             ->distinct()
-            ->pluck('ch_retailer_id')
+            ->pluck('party_id')
             ->map(fn ($v) => (string) $v)
             ->all();
 
         $old_ids = $scope(DB::table('old_payment_dues')
             ->where('ch_dealer_id', $dealer_id)
             ->where('payment_status', '0')
-            ->where('remaining', '>', 0), 'ch_retailer_id')
+            ->where($dues_party, '!=', 0)
+            ->where('remaining', '>', 0), $dues_party)
             ->distinct()
-            ->pluck('ch_retailer_id')
+            ->pluck($dues_party)
             ->map(fn ($v) => (string) $v)
             ->all();
 
@@ -268,36 +316,35 @@ class DealerPaymentController extends Controller
             return response()->json(['status' => true, 'message' => 'Payment collection list', 'data' => ['records' => []]]);
         }
 
-        $challan_due = DB::table('challan_order')
-            ->where('ch_dealer_id', $dealer_id)
-            ->where('payment_status', '!=', '1')
-            ->whereIn('ch_retailer_id', $retailer_ids)
-            ->groupBy('ch_retailer_id')
-            ->pluck(DB::raw('SUM(remaining)'), 'ch_retailer_id');
+        $challan_due = (clone $invoices)
+            ->whereIn(DB::raw($invoice_party), $retailer_ids)
+            ->selectRaw("{$invoice_party} as party_id, SUM(remaining) as due")
+            ->groupBy('party_id')
+            ->pluck('due', 'party_id');
 
         $old_due = DB::table('old_payment_dues')
             ->where('ch_dealer_id', $dealer_id)
             ->where('payment_status', '0')
-            ->whereIn('ch_retailer_id', $retailer_ids)
-            ->groupBy('ch_retailer_id')
-            ->pluck(DB::raw('SUM(remaining)'), 'ch_retailer_id');
+            ->whereIn($dues_party, $retailer_ids)
+            ->groupBy($dues_party)
+            ->pluck(DB::raw('SUM(remaining)'), $dues_party);
 
-        $names = DB::table('retailer')->whereIn('id', $retailer_ids)->pluck('name', 'id');
+        $names = DB::table($ctx['party_table'])->whereIn('id', $retailer_ids)->pluck('name', 'id');
 
         $last = DB::table('payment_collection as pc')
             ->joinSub(
                 DB::table('payment_collection')
-                    ->select('retailer_id', DB::raw('MAX(pay_date_time) as last_at'))
+                    ->select($payment_party, DB::raw('MAX(pay_date_time) as last_at'))
                     ->where('dealer_id', $dealer_id)
-                    ->whereIn('retailer_id', $retailer_ids)
-                    ->groupBy('retailer_id'),
+                    ->whereIn($payment_party, $retailer_ids)
+                    ->groupBy($payment_party),
                 'x',
-                fn ($j) => $j->on('x.retailer_id', '=', 'pc.retailer_id')->on('x.last_at', '=', 'pc.pay_date_time')
+                fn ($j) => $j->on("x.{$payment_party}", '=', "pc.{$payment_party}")->on('x.last_at', '=', 'pc.pay_date_time')
             )
             ->where('pc.dealer_id', $dealer_id)
-            ->groupBy('pc.retailer_id', 'x.last_at')
-            ->get(['pc.retailer_id', 'x.last_at', DB::raw('SUM(pc.total_amount) as amount')])
-            ->keyBy(fn ($r) => (string) $r->retailer_id);
+            ->groupBy("pc.{$payment_party}", 'x.last_at')
+            ->get(["pc.{$payment_party} as party_id", 'x.last_at', DB::raw('SUM(pc.total_amount) as amount')])
+            ->keyBy(fn ($r) => (string) $r->party_id);
 
         $records = [];
         foreach ($retailer_ids as $retailer_id) {
@@ -323,9 +370,14 @@ class DealerPaymentController extends Controller
         ]);
     }
 
-    private function dealerRetailer(int $dealer_id, $retailer_id): bool
+    private function dealerParty(array $ctx, string $retailer_id): bool
     {
-        $retailer_id = (string) $retailer_id;
+        $dealer_id = (int) $ctx['dealer_id'];
+        if ($ctx['distributor']) {
+            return $this->distributors($ctx)->where('id', $retailer_id)->exists()
+                || $this->openInvoices($ctx)->where(DB::raw($ctx['invoice_party']), $retailer_id)->exists()
+                || DB::table('old_payment_dues')->where('distributor_id', $retailer_id)->where('ch_dealer_id', $dealer_id)->exists();
+        }
         return DB::table('retailer')->where('id', $retailer_id)->where('dealer_id', $dealer_id)->exists()
             || DB::table('challan_order')->where('ch_retailer_id', $retailer_id)->where('ch_dealer_id', $dealer_id)->exists()
             || DB::table('old_payment_dues')->where('ch_retailer_id', $retailer_id)->where('ch_dealer_id', $dealer_id)->exists();
@@ -340,23 +392,21 @@ class DealerPaymentController extends Controller
         $dealer_id = (int) $ctx['dealer_id'];
 
         $retailer_id = (string) ($request->route('retailer_id') ?? $request->retailer_id);
-        if ($retailer_id === '' || !$this->dealerRetailer($dealer_id, $retailer_id)) {
-            return response()->json(['status' => false, 'message' => 'Retailer not found.'], 404);
+        if ((int) $retailer_id <= 0 || !$this->dealerParty($ctx, $retailer_id)) {
+            return response()->json(['status' => false, 'message' => "{$ctx['party']} not found."], 404);
         }
 
         $old_remaining = (float) DB::table('old_payment_dues')
-            ->where('ch_retailer_id', $retailer_id)
+            ->where($ctx['dues_party'], $retailer_id)
             ->where('ch_dealer_id', $dealer_id)
             ->where('payment_status', '0')
             ->sum('remaining');
 
         $old_dues = $old_remaining > 0 ? ['remaining' => round($old_remaining, 2)] : null;
 
-        $invoices = DB::table('challan_order')
+        $invoices = $this->openInvoices($ctx)
             ->select('id', 'ch_no', 'ch_date', 'amount', 'remaining')
-            ->where('ch_retailer_id', $retailer_id)
-            ->where('ch_dealer_id', $dealer_id)
-            ->where('payment_status', '!=', '1')
+            ->where(DB::raw($ctx['invoice_party']), $retailer_id)
             ->where('remaining', '>', 0)
             ->orderBy('auto', 'ASC')
             ->get()
@@ -370,9 +420,9 @@ class DealerPaymentController extends Controller
 
         return response()->json([
             'status'  => true,
-            'message' => 'Retailer dues',
+            'message' => "{$ctx['party']} dues",
             'data'    => [
-                'retailer_name' => DB::table('retailer')->where('id', $retailer_id)->value('name'),
+                'retailer_name' => DB::table($ctx['party_table'])->where('id', $retailer_id)->value('name'),
                 'old_dues'      => $old_dues,
                 'invoices'      => $invoices,
                 'total_amount'  => round(($old_dues['remaining'] ?? 0) + $invoices->sum('remaining'), 2),
@@ -406,8 +456,8 @@ class DealerPaymentController extends Controller
         ]);
 
         $retailer_id = (string) $request->retailer_id;
-        if (!$this->dealerRetailer($dealer_id, $retailer_id)) {
-            return response()->json(['status' => false, 'message' => 'Retailer not found.'], 404);
+        if ((int) $retailer_id <= 0 || !$this->dealerParty($ctx, $retailer_id)) {
+            return response()->json(['status' => false, 'message' => "{$ctx['party']} not found."], 404);
         }
 
         $old_amount = round((float) $request->old_recieved_amt, 2);
@@ -422,16 +472,16 @@ class DealerPaymentController extends Controller
         $pay_mode = (int) $request->pay_mode;
         $chq_no   = $pay_mode === 2 ? $request->txn_no : $request->chq_no;
         $chq_date = $pay_mode === 2 ? $request->txn_date : $request->chq_date;
-        $base_row = [
+        $base_row = [$ctx['payment_party'] => $retailer_id] + [
             'dealer_id'     => $dealer_id,
-            'retailer_id'   => $retailer_id,
+            'retailer_id'   => 0,
             'reciept_no'    => $request->reciept_no,
             'pay_mode'      => $pay_mode,
             'bank_name'     => $pay_mode === 0 ? '' : (string) $request->bank_name,
             'chq_no'        => $pay_mode === 0 ? '' : (string) $chq_no,
             'chq_date'      => $pay_mode === 0 ? '' : (string) $chq_date,
             'Remark'        => (string) $request->Remark,
-            'pay_date_time' => now(),
+            'pay_date_time' => now('Asia/Kolkata'),
             'company_id'    => $company_id,
         ];
 
@@ -440,7 +490,7 @@ class DealerPaymentController extends Controller
         try {
             if ($old_amount > 0) {
                 $old_rows = DB::table('old_payment_dues')
-                    ->where('ch_retailer_id', $retailer_id)
+                    ->where($ctx['dues_party'], $retailer_id)
                     ->where('ch_dealer_id', $dealer_id)
                     ->where('payment_status', '0')
                     ->where('remaining', '>', 0)
@@ -474,11 +524,9 @@ class DealerPaymentController extends Controller
             }
 
             if ($received->isNotEmpty()) {
-                $challans = DB::table('challan_order')
+                $challans = $this->openInvoices($ctx)
                     ->whereIn('id', $received->keys()->map(fn ($k) => (string) $k)->all())
-                    ->where('ch_dealer_id', $dealer_id)
-                    ->where('ch_retailer_id', $retailer_id)
-                    ->where('payment_status', '!=', '1')
+                    ->where(DB::raw($ctx['invoice_party']), $retailer_id)
                     ->lockForUpdate()
                     ->get()
                     ->keyBy(fn ($c) => (string) $c->id);

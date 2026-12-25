@@ -111,7 +111,9 @@ return [
         'slug' => 'other_modules', 'label' => 'Other Modules', 'icon' => 'fa-share-square-o',
         'children' => [
             ['slug' => 'old_payment',          'label' => 'Old Dues',                   'icon' => 'fa-caret-right', 'route' => '/payments/old'],
+            ['slug' => 'old_payment_distributor', 'label' => 'Distributor Old Dues',        'icon' => 'fa-caret-right', 'route' => '/payments/old/distributor', 'roles' => ['DEPO', 'Depo']],
             ['slug' => 'payment_new',          'label' => 'Payment Collection',         'icon' => 'fa-caret-right', 'route' => '/payments/collect'],
+            ['slug' => 'payment_distributor', 'label' => 'Distributor Payment Collection',  'icon' => 'fa-caret-right', 'route' => '/payments/collect/distributor', 'roles' => ['DEPO', 'Depo']],
             ['slug' => 'damage_retailer',      'label' => 'Retailer Damage/Replace Details', 'icon' => 'fa-caret-right', 'route' => '/damage/retailer'],
             ['slug' => 'damage_depot',         'label' => 'Depot Damage/Replace Details',    'icon' => 'fa-caret-right', 'route' => '/damage/depot'],
             ['slug' => 'damage_list_retailer', 'label' => 'Retailer Damage/Replace List',    'icon' => 'fa-caret-right', 'route' => '/damage/retailer/list'],
