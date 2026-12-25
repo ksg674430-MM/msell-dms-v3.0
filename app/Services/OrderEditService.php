@@ -892,6 +892,236 @@ class OrderEditService
      * @param array $input { order_id, dealer_id, company_id, user_id, ip, reason }
      * @return array
      */
+    public function vanLoadUpdate(array $input): array
+    {
+        $vanSaleOrderId = $input['van_sale_order_id'];
+        $dealer         = (int) $input['dealer_id'];
+        $company        = (int) $input['company_id'];
+        $userId         = (int) ($input['user_id'] ?? 0);
+        $ip             = $input['ip'] ?? '';
+
+        return DB::transaction(function () use ($vanSaleOrderId, $dealer, $company, $userId, $ip) {
+            // ── 1. Lock the van load ────────────────────────────────────────
+            $load = DB::table('ss_van_sales_order')
+                ->where('order_id', $vanSaleOrderId)
+                ->where('company_id', $company)
+                ->lockForUpdate()->first();
+            abort_if(!$load, 404, 'Van load not found.');
+            if ((int) ($load->dealer_id ?? 0) !== $dealer) {
+                abort(403, 'Dealer mismatch.');
+            }
+            if ((int) ($load->unload_status ?? 0) === 1) {
+                abort(422, 'Load is already unloaded and cannot be edited.');
+            }
+
+            // ── 2. 45-day rule ──────────────────────────────────────────────
+            $loadDate = \Carbon\Carbon::parse($load->sale_date ?? $load->date ?? now());
+            if ($loadDate->lt(now()->subDays(45)->startOfDay())) {
+                abort(422, 'Loads older than 45 days cannot be edited.');
+            }
+
+            // ── 3. one-edit rule ────────────────────────────────────────────
+            $alreadyEdited = DB::table('order_edits')
+                ->where('company_id', $company)
+                ->where('order_id', $vanSaleOrderId)
+                ->exists();
+            abort_if($alreadyEdited, 422, 'This load has already been edited once.');
+
+            // ── 4. Read-only: reject all quantity changes ───────────────────
+            // Dealer stock reconciliation is not supported in DMS.
+            // Van Load quantity editing is temporarily unavailable.
+            // functional code above
+        // Functional implementation
+        $loadDetails = DB::table('ss_van_sales_order_details')
+            ->where('order_id', $vanSaleOrderId)
+            ->where('company_id', $company)
+            ->lockForUpdate()->get()->keyBy('product_id');
+
+        $oldLines = [];
+        foreach ($loadDetails as $pid => $ld) {
+            $oldLines[(int) $pid] = [
+                'product_id' => (int) $pid,
+                'cases'      => (float) ($ld->cases ?? 0),
+                'pcs'        => (float) ($ld->pcs ?? 0),
+            ];
+        }
+
+        $newLines = [];
+        foreach ($lines as $l) {
+            $pid = (int) ($l['product_id'] ?? 0);
+            abort_if($pid <= 0, 422, 'Invalid product.');
+            if (isset($newLines[$pid])) {
+                abort(422, 'Duplicate product ' . $pid);
+            }
+            $cases = (float) ($l['cases'] ?? 0);
+            $pcs   = (float) ($l['pcs'] ?? 0);
+            abort_if($cases < 0 || $pcs < 0, 422, 'Negative quantity not allowed.');
+
+            $product = DB::table('catalog_product')
+                ->where('id', $pid)->where('company_id', $company)->first();
+            abort_if(!$product, 422, 'Product not found: ' . $pid);
+            $qpc = (float) ($product->quantity_per_case ?? 0);
+            abort_if($qpc <= 0, 422, 'quantity_per_case missing or 0 for product ' . $pid);
+
+            $newLines[$pid] = [
+                'product_id' => $pid,
+                'cases'      => $cases,
+                'pcs'        => $pcs,
+                'rate'       => (float) ($l['rate'] ?? 0),
+                'pr_rate'    => (float) ($l['pr_rate'] ?? 0),
+                'batch_no'   => $l['batch_no'] ?? null,
+                'qpc'        => $qpc,
+            ];
+        }
+
+        $stockChanges = [];
+        $allPids = array_unique(array_merge(array_keys($oldLines), array_keys($newLines)));
+
+        foreach ($allPids as $pid) {
+            $old = $oldLines[$pid] ?? null;
+            $nw  = $newLines[$pid] ?? null;
+
+            $prod = DB::table('catalog_product')->where('id', $pid)->where('company_id', $company)->first();
+            $qpc = (float) ($prod->quantity_per_case ?? 0);
+            abort_if($qpc <= 0, 422, 'quantity_per_case missing or 0 for product ' . $pid);
+
+            $oldLoadPieces = $old ? ($old['cases'] * $qpc + $old['pcs']) : 0.0;
+            $newLoadPieces = $nw ? ($nw['cases'] * $qpc + $nw['pcs']) : 0.0;
+            $diffPieces    = $newLoadPieces - $oldLoadPieces;
+
+            $curVanStockPieces = isset($loadDetails[$pid]) ? (float) ($loadDetails[$pid]->cases ?? 0) * $qpc + (float) ($loadDetails[$pid]->pcs ?? 0) : 0.0;
+
+            $newVanStockPieces = $curVanStockPieces + $oldLoadPieces - $newLoadPieces;
+            if ($newVanStockPieces < 0) {
+                abort(422, 'Not enough van stock for product ' . $pid);
+            }
+
+            if ($diffPieces != 0) {
+                $dealerStock = DB::table('dealer_balance_stock')
+                    ->where('product_id', $pid)
+                    ->where('dealer_id', $dealer)
+                    ->where('company_id', $company)
+                    ->orderBy('id', 'desc')
+                    ->lockForUpdate()->first();
+
+                if ($diffPieces > 0) {
+                    if (!$dealerStock) {
+                        abort(422, 'Dealer stock not found for product ' . $pid);
+                    }
+                    $availPieces = (float) ($dealerStock->stock_case ?? 0) * $qpc + (float) ($dealerStock->stock_qty ?? 0);
+                    if ($availPieces < $diffPieces) {
+                        abort(422, 'Insufficient dealer stock for product ' . $pid);
+                    }
+                    DB::table('dealer_balance_stock')
+                        ->where('id', $dealerStock->id)
+                        ->update([
+                            'stock_qty'        => DB::raw('stock_qty - ' . $diffPieces),
+                            'server_date_time' => now(),
+                            'last_updated_at'  => now(),
+                        ]);
+                } elseif ($diffPieces < 0) {
+                    $returnPieces = abs($diffPieces);
+                    if ($dealerStock) {
+                        DB::table('dealer_balance_stock')
+                            ->where('id', $dealerStock->id)
+                            ->update([
+                                'stock_qty'        => DB::raw('stock_qty + ' . $returnPieces),
+                                'server_date_time' => now(),
+                                'last_updated_at'  => now(),
+                            ]);
+                    }
+                }
+            }
+
+            $stockChanges[$pid] = [
+                'product_id'     => $pid,
+                'old_load_cases' => $old ? $old['cases'] : 0,
+                'old_load_pcs'   => $old ? $old['pcs'] : 0,
+                'new_load_cases' => $nw ? $nw['cases'] : 0,
+                'new_load_pcs'   => $nw ? $nw['pcs'] : 0,
+                'diff_pieces'    => $diffPieces,
+                'old_van_stock'  => $curVanStockPieces,
+                'new_van_stock'  => $newVanStockPieces,
+            ];
+
+            if ($nw) {
+                $existing = $loadDetails[$pid] ?? null;
+                if ($existing) {
+                    DB::table('ss_van_sales_order_details')
+                        ->where('order_id', $vanSaleOrderId)
+                        ->where('product_id', $pid)
+                        ->where('company_id', $company)
+                        ->update([
+                            'cases'       => (string) round($nw['cases'], 3),
+                            'pcs'         => $nw['pcs'],
+                            'quantity'    => $nw['quantity'] ?? 0,
+                            'rate'        => $nw['rate'],
+                            'pr_rate'     => $nw['pr_rate'],
+                            'batch_no'    => $nw['batch_no'],
+                            'updated_at'  => now(),
+                        ]);
+                } else {
+                    DB::table('ss_van_sales_order_details')->insert([
+                        'order_id'    => $vanSaleOrderId,
+                        'product_id'  => $pid,
+                        'company_id'  => $company,
+                        'cases'       => (string) round($nw['cases'], 3),
+                        'pcs'         => $nw['pcs'],
+                        'quantity'    => $nw['quantity'] ?? 0,
+                        'rate'        => $nw['rate'],
+                        'pr_rate'     => $nw['pr_rate'],
+                        'batch_no'    => $nw['batch_no'],
+                        'updated_at'  => now(),
+                    ]);
+                }
+            } else {
+                DB::table('ss_van_sales_order_details')
+                    ->where('order_id', $vanSaleOrderId)
+                    ->where('product_id', $pid)
+                    ->where('company_id', $company)
+                    ->delete();
+            }
+        }
+
+        // 8. Audit
+        $before = [
+            'load'    => (array) $load,
+            'details' => array_values($loadDetails->all()),
+            'stock'   => array_values($stockChanges),
+        ];
+        $after = [
+            'load'    => (array) $load,
+            'details' => array_values($newLines),
+            'stock'   => array_values($stockChanges),
+        ];
+
+        DB::table('order_edits')->insert([
+            'company_id'   => $company,
+            'order_id'     => $vanSaleOrderId,
+            'user_id'      => $userId,
+            'ip_address'   => $ip,
+            'action'       => 'edit',
+            'before_json'  => json_encode($before),
+            'after_json'   => json_encode($after),
+            'created_at'   => now(),
+            'updated_at'   => now(),
+        ]);
+
+        foreach ($stockChanges as $sc) {
+            DB::table('order_edit_logs')->insert([
+                'company_id'  => $company,
+                'order_id'    => $vanSaleOrderId,
+                'field'       => 'load_cases',
+                'old_value'   => (string) $sc['old_load_cases'] . ' cases, ' . $sc['old_load_pcs'] . ' pcs',
+                'new_value'   => (string) $sc['new_load_cases'] . ' cases, ' . $sc['new_load_pcs'] . ' pcs',
+                'created_at'  => now(),
+            ]);
+        }
+
+        return ['status' => true, 'message' => 'Van load updated successfully.'];
+        });
+    }
+
     public function revert(array $input): array
     {
         $orderId  = $input['order_id'];

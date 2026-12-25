@@ -1231,6 +1231,24 @@ class VanReportController extends Controller
 
         return response()->json($result);
     }
+    public function vanLoadUpdate(Request $request, string $vanSaleOrderId)
+    {
+        ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
+        $userId = (int) ($request->user()->id ?? 0);
+        $ip = $request->ip();
+
+        $result = app(\App\Services\OrderEditService::class)->vanLoadUpdate([
+            'van_sale_order_id' => $vanSaleOrderId,
+            'dealer_id'         => $dealer,
+            'company_id'        => $company,
+            'user_id'           => $userId,
+            'ip'                => $ip,
+            'lines'             => $request->input('lines', []),
+        ]);
+
+        return response()->json($result);
+    }
+
     public function revertRetailerWiseSale(Request $request, string $orderId)
     {
         ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
