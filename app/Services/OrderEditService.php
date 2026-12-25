@@ -80,7 +80,7 @@ class OrderEditService
             $ordered = DB::table('user_sales_order_details as sod')
                 ->join('catalog_product as cp', 'cp.id', '=', 'sod.product_id')
                 ->where('sod.order_id', $orderId)
-                ->select('sod.product_id', 'sod.quantity as ordered_qty', 'sod.case_quantity as ordered_cases', 'cp.quantity_per_case as qpc')
+                ->select('sod.product_id', 'cp.name as product_name', 'sod.quantity as ordered_qty', 'sod.case_quantity as ordered_cases', 'cp.quantity_per_case as qpc')
                 ->get()->keyBy('product_id');
             abort_if($ordered->isEmpty(), 422, 'Order has no product lines.');
 
@@ -458,7 +458,7 @@ class OrderEditService
             $oldOrdered = DB::table('user_sales_order_details as sod')
                 ->join('catalog_product as cp', 'cp.id', '=', 'sod.product_id')
                 ->where('sod.order_id', $orderId)
-                ->select('sod.product_id', 'sod.quantity as ordered_qty', 'sod.case_quantity as ordered_cases',
+                ->select('sod.product_id', 'cp.name as product_name', 'sod.quantity as ordered_qty', 'sod.case_quantity as ordered_cases',
                     'sod.scheme_qty', 'sod.rate', 'sod.case_rate', 'cp.quantity_per_case as qpc')
                 ->get()->keyBy('product_id');
             abort_if($oldOrdered->isEmpty(), 422, 'Order has no product lines.');
@@ -565,7 +565,7 @@ class OrderEditService
                 $curCases = isset($loadDetails[$pid]) ? (float) ($loadDetails[$pid]->cases ?? 0) : 0.0;
                 $delta = $curCases + $oldUsed - $newUsed;
                 if ($delta < 0) {
-                    abort(422, 'Not enough stock for product ' . $pid);
+                    abort(422, 'Not enough stock for product ' . ($od->product_name ?? $pid));
                 }
                 $newCases = (float) round($delta, 3);
                 $newCasesMap[$pid] = $newCases;
@@ -581,7 +581,8 @@ class OrderEditService
                 $curCases = isset($loadDetails[$pid]) ? (float) ($loadDetails[$pid]->cases ?? 0) : 0.0;
                 $delta = $curCases - $newUsed;
                 if ($delta < 0) {
-                    abort(422, 'Not enough stock for product ' . $pid);
+                    $pname = DB::table('catalog_product')->where('id', $pid)->value('name') ?? $pid;
+                    abort(422, 'Not enough stock for product ' . $pname);
                 }
                 $newCases = (float) round($delta, 3);
                 $newCasesMap[$pid] = $newCases;
