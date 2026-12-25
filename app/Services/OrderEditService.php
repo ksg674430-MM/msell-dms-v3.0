@@ -653,7 +653,7 @@ class OrderEditService
             }
 
             // ── 18. Removed products ────────────────────────────────────────
-            $removedPids = array_diff(array_keys($oldOrdered), array_keys($newLines));
+            $removedPids = array_diff($oldOrdered->keys()->all(), array_keys($newLines));
             foreach ($removedPids as $pid) {
                 DB::table('user_sales_order_details')->where('order_id', $orderId)->where('product_id', $pid)->delete();
                 DB::table('fullfillment_order_details')->where('order_id', $orderId)->where('product_id', $pid)->delete();
