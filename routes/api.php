@@ -91,6 +91,7 @@ use App\Http\Controllers\Api\Admin\AdminPaymentController;
 use App\Http\Controllers\Api\Admin\AdminOrderLifeCycleController;
 use App\Http\Controllers\Api\Admin\AdminSaleStatementController;
 use App\Http\Controllers\Api\Admin\AdminQuarterlyController;
+use App\Http\Controllers\Api\Reports\OrderEditController;
 // ============================================================
 // PUBLIC (no auth)
 // ============================================================
@@ -563,14 +564,15 @@ Route::prefix('reports')->group(function () {
     Route::get('/van/retailer-ledger',           [VanReportController::class, 'retailerLedger']);
     Route::get('/van/retailer-wise-sales',       [VanReportController::class, 'retailerWiseSales']);
     Route::get('/van/retailer-wise-sales/product-rate', [VanReportController::class, 'productRate']);
-    Route::put('/van/retailer-wise-sales/{orderId}', [VanReportController::class, 'updateRetailerWiseSale']);
-    Route::get('/van/retailer-wise-sales/{orderId}/edit-data', [VanReportController::class, 'retailerWiseSaleEditData']);
-    Route::post('/van/retailer-wise-sales/{orderId}/sfa-update', [VanReportController::class, 'sfaUpdate']);
-    Route::post('/van/retailer-wise-sales/{orderId}/van-sale-update', [VanReportController::class, 'vanSaleUpdate']);
-    Route::post('/van/van-load/{vanSaleOrderId}/update', [VanReportController::class, 'vanLoadUpdate']);
     Route::get('/van/retailer-wise',             [VanReportController::class, 'retailerWise']);
     Route::get('/claim/display',                 [ClaimReportController::class, 'display']);
     Route::get('/claim/display/{id}/download',   [ClaimReportController::class, 'download'])->whereNumber('id');
+
+    // Order edit module
+    Route::get('/van/retailer-wise-sales/{orderId}/edit-data', [OrderEditController::class, 'editData']);
+    Route::post('/van/retailer-wise-sales/{orderId}/van-sale-update', [OrderEditController::class, 'updateVanSale']);
+    Route::post('/van/retailer-wise-sales/{orderId}/revert', [OrderEditController::class, 'revertEdit']);
+    Route::post('/van/van-load/{loadId}/update', [OrderEditController::class, 'updateVanLoad']);
 
      });
     // Dispatch Order

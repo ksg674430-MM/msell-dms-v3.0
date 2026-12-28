@@ -830,7 +830,7 @@ class VanReportController extends Controller
  *
  * @return array{found: bool, source: string|null, rate: object|null, template_id: int|null, state_id: int|null, searched: array}
  */
-    private function getDealerProductRate(int $dealerId, int $companyId, int $productId): array
+    protected function getDealerProductRate(int $dealerId, int $companyId, int $productId): array
     {
         $dealer = DB::table('dealer')
             ->where('id', $dealerId)
@@ -1288,38 +1288,222 @@ class VanReportController extends Controller
         return $edited ? 'This order has already been edited once.' : null;
     }
 
+    // public function retailerWiseSaleEditData(Request $request, string $orderId)
+    // {
+    //     ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
+
+    //     $order = DB::table('user_sales_order')
+    //         ->where('order_id', $orderId)->where('dealer_id', $dealer)->where('company_id', $company)
+    //         ->first();
+    //     abort_if(!$order, 404, 'Order not found.');
+
+    //     $extra = DB::table('user_sales_order_extra_details')->where('order_id', $orderId)->first();
+    //     $vanSaleOrderId = (string) ($extra->van_sale_order_id ?? '');
+    //     $isVanSale = $vanSaleOrderId !== '' && $vanSaleOrderId !== '0';
+
+    //     $fulfillmentOrder = DB::table('fullfillment_order')->where('order_id', $orderId)->first();
+    //     $fullfilmentType = (int) ($fulfillmentOrder->fullfilment_type ?? 0);
+    //     $orderType = $isVanSale || $fullfilmentType === 1 ? 'van' : 'sfa';
+
+    //     $payment = DB::table('van_sale_payment_details')
+    //         ->where('order_id', $orderId)->where('company_id', $company)
+    //         ->first();
+    //     $reason = $this->paymentBlockReason($order, $payment);
+
+    //     $amounts = [];
+    //     foreach (self::PAY_COLS as $mode => $col) {
+    //         $amounts[$mode] = round((float) ($payment->$col ?? 0), 2);
+    //     }
+
+    //     // ── SFA product lines (ordered vs fulfilled) ─────────────────────
+    //     $productLines = [];
+    //     $sfaEditable = false;
+    //     $sfaReason = null;
+    //     if ($orderType === 'sfa') {
+    //         $sfaEditable = $reason === null; // 45-day + one-edit
+    //         if (!$sfaEditable) {
+    //             $sfaReason = $reason;
+    //         }
+    //         $fulfillmentRowExists = (bool) $fulfillmentOrder;
+    //         if (!$fulfillmentRowExists) {
+    //             $sfaEditable = false;
+    //             $sfaReason = 'No fulfilment row for this order. Nothing to edit.';
+    //         }
+
+    //         $ordered = DB::table('user_sales_order_details as sod')
+    //             ->join('catalog_product as cp', 'cp.id', '=', 'sod.product_id')
+    //             ->where('sod.order_id', $orderId)
+    //             ->select('sod.product_id', 'cp.name as product_name', 'sod.quantity as ordered_qty', 'sod.case_quantity as ordered_cases', 'cp.quantity_per_case as qpc')
+    //             ->orderBy('sod.id')->get();
+
+    //         $current = DB::table('fullfillment_order_details')
+    //             ->where('order_id', $orderId)->get()->keyBy('product_id');
+
+    //         foreach ($ordered as $d) {
+    //             $pid = (int) $d->product_id;
+    //             $cur = $current[$pid] ?? null;
+    //             $productLines[] = [
+    //                 'product_id' => $pid,
+    //                 'product_name' => $d->product_name,
+    //                 'ordered_qty' => (float) $d->ordered_qty,
+    //                 'ordered_cases' => (float) $d->ordered_cases,
+    //                 'quantity_per_case' => (float) ($d->qpc ?? 0),
+    //                 'fulfilled_qty' => $cur ? (float) ($cur->product_fullfiment_qty ?? 0) : 0,
+    //                 'fulfilled_cases' => $cur ? (float) ($cur->product_fullfiment_cases ?? 0) : 0,
+    //             ];
+    //         }
+    //     }
+
+    //     // ── Van Sale product lines (editable qty/cases/scheme/rate/case_rate) ──
+    //     $vanProductLines = [];
+    //     $vanEditable = false;
+    //     $vanReason = null;
+    //     if ($orderType === 'van') {
+    //         $vanEditable = $reason === null; // 45-day + one-edit
+    //         if (!$vanEditable) {
+    //             $vanReason = $reason;
+    //         }
+    //         $ordered = DB::table('user_sales_order_details as sod')
+    //             ->join('catalog_product as cp', 'cp.id', '=', 'sod.product_id')
+    //             ->where('sod.order_id', $orderId)
+    //             ->select('sod.product_id', 'cp.name as product_name', 'sod.quantity', 'sod.case_quantity',
+    //                 'sod.scheme_qty', 'sod.rate', 'sod.case_rate', 'cp.quantity_per_case as qpc')
+    //             ->orderBy('sod.id')->get();
+
+    //         $loadDetails = DB::table('ss_van_sales_order_details')
+    //             ->where('order_id', $vanSaleOrderId)
+    //             ->where('company_id', $company)
+    //             ->get()->keyBy('product_id');
+
+    //         foreach ($ordered as $d) {
+    //             $pid = (int) $d->product_id;
+    //             $loadCase = $loadDetails[$pid] ?? null;
+    //             $vanProductLines[] = [
+    //                 'product_id' => $pid,
+    //                 'product_name' => $d->product_name,
+    //                 'quantity' => (float) $d->quantity,
+    //                 'case_quantity' => (float) $d->case_quantity,
+    //                 'scheme_qty' => (float) $d->scheme_qty,
+    //                 'rate' => (float) $d->rate,
+    //                 'case_rate' => (float) $d->case_rate,
+    //                 'quantity_per_case' => (float) ($d->qpc ?? 0),
+    //                 'load_cases_remaining' => $loadCase ? (float) $loadCase->cases : 0,
+    //             ];
+    //         }
+    //     }
+
+    //     // ── Retailer options for dropdown ─────────────────────────────────
+    //     $retailers = DB::table('retailer')
+    //         ->join('dealer_location_rate_list', 'dealer_location_rate_list.location_id', '=', 'retailer.location_id')
+    //         ->where('dealer_location_rate_list.dealer_id', $dealer)
+    //         ->where('retailer.company_id', $company)
+    //         ->select('retailer.id', 'retailer.name')
+    //         ->groupBy('retailer.id', 'retailer.name')
+    //         ->orderBy('retailer.name')
+    //         ->get();
+
+    //     $curRetailer = $order->retailer_id
+    //         ? DB::table('retailer')->where('id', $order->retailer_id)->where('company_id', $company)->first(['id', 'name'])
+    //         : null;
+    //     if ($curRetailer && !$retailers->contains(fn ($r) => (int) $r->id === (int) $curRetailer->id)) {
+    //         $retailers->push($curRetailer);
+    //     }
+
+    //     return $this->ok([
+    //         'order_id' => $orderId,
+    //         'order_type' => $orderType,
+    //         'editable' => $reason === null,
+    //         'reason' => $reason,
+    //         'sfa_editable' => $sfaEditable,
+    //         'sfa_reason' => $sfaReason,
+    //         'van_editable' => $vanEditable,
+    //         'van_reason' => $vanReason,
+    //         'retailer_id' => (int) ($order->retailer_id ?? 0),
+    //         'van_retailers' => $retailers,
+    //         'van_product_lines' => $vanProductLines,
+    //         'payment' => $amounts,
+    //         'product_lines' => $productLines,
+    //     ]);
+    // }
+
     public function retailerWiseSaleEditData(Request $request, string $orderId)
     {
+        $logCtx = [
+            'order_id' => $orderId,
+            'user_id'  => $request->user()?->id ?? null,
+        ];
+
+        \Log::info('[retailerWiseSaleEditData] START', array_merge($logCtx, [
+            'request_all' => $request->all(),
+        ]));
+
         ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
+
+        \Log::info('[retailerWiseSaleEditData] Scope resolved', array_merge($logCtx, [
+            'dealer_id'  => $dealer,
+            'company_id' => $company,
+        ]));
 
         $order = DB::table('user_sales_order')
             ->where('order_id', $orderId)->where('dealer_id', $dealer)->where('company_id', $company)
             ->first();
+
+        \Log::info('[retailerWiseSaleEditData] Order lookup', array_merge($logCtx, [
+            'found'       => (bool) $order,
+            'retailer_id' => $order->retailer_id ?? null,
+            'dealer_id'   => $order->dealer_id   ?? null,
+            'company_id'  => $order->company_id  ?? null,
+            'date'        => $order->date        ?? null,
+        ]));
+
         abort_if(!$order, 404, 'Order not found.');
 
         $extra = DB::table('user_sales_order_extra_details')->where('order_id', $orderId)->first();
         $vanSaleOrderId = (string) ($extra->van_sale_order_id ?? '');
         $isVanSale = $vanSaleOrderId !== '' && $vanSaleOrderId !== '0';
 
+        \Log::info('[retailerWiseSaleEditData] Extra details', array_merge($logCtx, [
+            'extra_found'       => (bool) $extra,
+            'van_sale_order_id' => $vanSaleOrderId,
+            'is_van_sale'       => $isVanSale,
+        ]));
+
         $fulfillmentOrder = DB::table('fullfillment_order')->where('order_id', $orderId)->first();
         $fullfilmentType = (int) ($fulfillmentOrder->fullfilment_type ?? 0);
         $orderType = $isVanSale || $fullfilmentType === 1 ? 'van' : 'sfa';
+
+        \Log::info('[retailerWiseSaleEditData] Fulfillment / order type', array_merge($logCtx, [
+            'fulfillment_order_found' => (bool) $fulfillmentOrder,
+            'fullfilment_type'        => $fullfilmentType,
+            'order_type'              => $orderType,
+        ]));
 
         $payment = DB::table('van_sale_payment_details')
             ->where('order_id', $orderId)->where('company_id', $company)
             ->first();
         $reason = $this->paymentBlockReason($order, $payment);
 
+        \Log::info('[retailerWiseSaleEditData] Payment + block reason', array_merge($logCtx, [
+            'payment_found' => (bool) $payment,
+            'reason'        => $reason,
+        ]));
+
         $amounts = [];
         foreach (self::PAY_COLS as $mode => $col) {
             $amounts[$mode] = round((float) ($payment->$col ?? 0), 2);
         }
+
+        \Log::info('[retailerWiseSaleEditData] Payment amounts', array_merge($logCtx, [
+            'amounts' => $amounts,
+        ]));
 
         // ── SFA product lines (ordered vs fulfilled) ─────────────────────
         $productLines = [];
         $sfaEditable = false;
         $sfaReason = null;
         if ($orderType === 'sfa') {
+            \Log::info('[retailerWiseSaleEditData] Entering SFA branch', $logCtx);
+
             $sfaEditable = $reason === null; // 45-day + one-edit
             if (!$sfaEditable) {
                 $sfaReason = $reason;
@@ -1339,6 +1523,15 @@ class VanReportController extends Controller
             $current = DB::table('fullfillment_order_details')
                 ->where('order_id', $orderId)->get()->keyBy('product_id');
 
+            \Log::info('[retailerWiseSaleEditData] SFA data fetched', array_merge($logCtx, [
+                'ordered_count'       => $ordered->count(),
+                'current_ff_count'    => $current->count(),
+                'fulfillment_row'     => $fulfillmentRowExists,
+                'sfa_editable'        => $sfaEditable,
+                'sfa_reason'          => $sfaReason,
+                'ordered_product_ids' => $ordered->pluck('product_id')->all(),
+            ]));
+
             foreach ($ordered as $d) {
                 $pid = (int) $d->product_id;
                 $cur = $current[$pid] ?? null;
@@ -1352,6 +1545,10 @@ class VanReportController extends Controller
                     'fulfilled_cases' => $cur ? (float) ($cur->product_fullfiment_cases ?? 0) : 0,
                 ];
             }
+
+            \Log::info('[retailerWiseSaleEditData] SFA product lines built', array_merge($logCtx, [
+                'lines_count' => count($productLines),
+            ]));
         }
 
         // ── Van Sale product lines (editable qty/cases/scheme/rate/case_rate) ──
@@ -1359,10 +1556,15 @@ class VanReportController extends Controller
         $vanEditable = false;
         $vanReason = null;
         if ($orderType === 'van') {
+            \Log::info('[retailerWiseSaleEditData] Entering VAN branch', array_merge($logCtx, [
+                'van_sale_order_id' => $vanSaleOrderId,
+            ]));
+
             $vanEditable = $reason === null; // 45-day + one-edit
             if (!$vanEditable) {
                 $vanReason = $reason;
             }
+
             $ordered = DB::table('user_sales_order_details as sod')
                 ->join('catalog_product as cp', 'cp.id', '=', 'sod.product_id')
                 ->where('sod.order_id', $orderId)
@@ -1374,6 +1576,15 @@ class VanReportController extends Controller
                 ->where('order_id', $vanSaleOrderId)
                 ->where('company_id', $company)
                 ->get()->keyBy('product_id');
+
+            \Log::info('[retailerWiseSaleEditData] VAN data fetched', array_merge($logCtx, [
+                'ordered_count'    => $ordered->count(),
+                'load_details_cnt' => $loadDetails->count(),
+                'van_editable'     => $vanEditable,
+                'van_reason'       => $vanReason,
+                'ordered_product_ids' => $ordered->pluck('product_id')->all(),
+                'load_product_ids'    => $loadDetails->keys()->all(),
+            ]));
 
             foreach ($ordered as $d) {
                 $pid = (int) $d->product_id;
@@ -1390,6 +1601,10 @@ class VanReportController extends Controller
                     'load_cases_remaining' => $loadCase ? (float) $loadCase->cases : 0,
                 ];
             }
+
+            \Log::info('[retailerWiseSaleEditData] VAN product lines built', array_merge($logCtx, [
+                'lines_count' => count($vanProductLines),
+            ]));
         }
 
         // ── Retailer options for dropdown ─────────────────────────────────
@@ -1409,7 +1624,13 @@ class VanReportController extends Controller
             $retailers->push($curRetailer);
         }
 
-        return $this->ok([
+        \Log::info('[retailerWiseSaleEditData] Retailers dropdown built', array_merge($logCtx, [
+            'retailers_count'    => $retailers->count(),
+            'current_retailer'   => $curRetailer ? ['id' => $curRetailer->id, 'name' => $curRetailer->name] : null,
+            'current_retailer_in_list' => $retailers->contains(fn ($r) => (int) $r->id === (int) ($order->retailer_id ?? 0)),
+        ]));
+
+        $responsePayload = [
             'order_id' => $orderId,
             'order_type' => $orderType,
             'editable' => $reason === null,
@@ -1423,7 +1644,19 @@ class VanReportController extends Controller
             'van_product_lines' => $vanProductLines,
             'payment' => $amounts,
             'product_lines' => $productLines,
-        ]);
+        ];
+
+        \Log::info('[retailerWiseSaleEditData] END - returning payload', array_merge($logCtx, [
+            'order_type'         => $orderType,
+            'editable'           => $responsePayload['editable'],
+            'reason'             => $reason,
+            'product_lines_cnt'  => count($productLines),
+            'van_product_lines_cnt' => count($vanProductLines),
+            'van_retailers_cnt'  => $retailers->count(),
+            'payment'            => $amounts,
+        ]));
+
+        return $this->ok($responsePayload);
     }
     public function retailerWise(Request $request)
     {
