@@ -48,7 +48,7 @@ class OrderEditService
             ->whereIn('dealer_location_rate_list.dealer_id', [$dealer])
             ->join('person_login', 'person_login.person_id', '=', 'person.id')
             ->where('person.company_id', $company)
-            ->where('person_login.status', 1)
+            ->where('person_login.person_status', 1)
             ->select(DB::raw("CONCAT_WS(' ', person.first_name, person.middle_name, person.last_name) as name"), 'person.id as id')
             ->pluck('name', 'id');
 
