@@ -98,14 +98,15 @@ class OrderEditService
                 'quantity_per_case' => (float) ($l->qpc ?? 0),
                 'load_cases_remaining' => (float) ($l->load_cases_remaining ?? 0),
             ])->all()),
-            'load_products' => array_values($stock->map(fn ($s) => [
+           'load_products' => $stock->map(fn ($s) => [
                 'product_id' => (int) $s->product_id,
                 'name' => $s->name,
                 'qpc' => (float) ($s->qpc ?? 0),
                 'quantity_per_case' => (float) ($s->qpc ?? 0),
                 'cases' => (string) ($s->cases ?? 0),
                 'load_cases_remaining' => (float) ($s->cases ?? 0),
-            ])),
+            ])->values()->all(),
+            
             'payment' => $pay['values'],
             'product_lines' => [],
         ];
