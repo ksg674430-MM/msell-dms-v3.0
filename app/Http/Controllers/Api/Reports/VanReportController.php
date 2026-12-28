@@ -1645,7 +1645,7 @@ class VanReportController extends Controller
         }
 
         // ── Retailer options for dropdown ─────────────────────────────────
-        $        // -- Order By (users mapped to login dealer) -----------------------------
+          // -- Order By (users mapped to login dealer) -----------------------------
         $orderById = (int) ($order->user_id ?? 0);
         $orderByUsers = DB::table('person')
             ->join('dealer_location_rate_list', 'dealer_location_rate_list.user_id', '=', 'person.id')
