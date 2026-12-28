@@ -518,17 +518,42 @@ class OrderEditService
             ->update(['cases' => (string) $cases]);
     }
 
+    // private function logPayment(object $old, int $userId): void
+    // {
+    //     $new = DB::table('van_sale_payment_details')->where('id', $old->id)->first();
+    //     $log = (array) $new;
+    //     unset($log['id']);
+    //     foreach (self::MODES as $col) {
+    //         $log[$col] = (float) ($new->$col ?? 0) - (float) ($old->$col ?? 0);
+    //     }
+    //     $log = array_merge($log, [
+    //         'payment_id' => $old->id, 'order_due' => $new->credit_amount, 'amount' => 0, 'adujment_amount' => 0,
+    //         'flag' => 'order_edit', 'updated_by' => $userId ?: null, 'updated_at' => now(), 'server_date_time' => now(),
+    //     ]);
+    //     $columns = array_flip(Schema::getColumnListing('van_sale_payment_details_log'));
+    //     DB::table('van_sale_payment_details_log')->insert(array_intersect_key($log, $columns));
+    // }
+
     private function logPayment(object $old, int $userId): void
     {
         $new = DB::table('van_sale_payment_details')->where('id', $old->id)->first();
         $log = (array) $new;
         unset($log['id']);
-        foreach (self::MODES as $col) {
+
+        // Delta for all collection modes AND credit_amount
+        foreach (array_merge(array_values(self::MODES), ['credit_amount']) as $col) {
             $log[$col] = (float) ($new->$col ?? 0) - (float) ($old->$col ?? 0);
         }
+
         $log = array_merge($log, [
-            'payment_id' => $old->id, 'order_due' => $new->credit_amount, 'amount' => 0, 'adujment_amount' => 0,
-            'flag' => 'order_edit', 'updated_by' => $userId ?: null, 'updated_at' => now(), 'server_date_time' => now(),
+            'payment_id'      => $old->id,
+            'order_due'       => $new->credit_amount,
+            'amount'          => 0,
+            'adujment_amount' => 0,
+            'flag'            => 'order_edit',
+            'updated_by'      => $userId ?: null,
+            'updated_at'      => now(),
+            'server_date_time'=> now(),
         ]);
         $columns = array_flip(Schema::getColumnListing('van_sale_payment_details_log'));
         DB::table('van_sale_payment_details_log')->insert(array_intersect_key($log, $columns));
