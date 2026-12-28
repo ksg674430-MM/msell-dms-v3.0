@@ -1080,6 +1080,35 @@ class VanReportController extends Controller
         ];
     }
 
+    public function retailersByUser(Request $request)
+    {
+        ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
+        $userId = (int) $request->input('user_id');
+
+        if ($userId > 0) {
+            $retailers = DB::table('dealer_location_rate_list')
+                ->join('retailer', 'retailer.location_id', '=', 'dealer_location_rate_list.location_id')
+                ->whereIn('dealer_location_rate_list.user_id', [$userId])
+                ->where('dealer_location_rate_list.company_id', $company)
+                ->where('retailer.status', 1)
+                ->pluck('retailer.name', 'retailer.id')
+                ->unique()
+                ->map(fn ($name, $id) => (object) ['id' => (int) $id, 'name' => $name])
+                ->values();
+        } else {
+            $retailers = DB::table('retailer')
+                ->join('dealer_location_rate_list', 'dealer_location_rate_list.location_id', '=', 'retailer.location_id')
+                ->where('dealer_location_rate_list.dealer_id', $dealer)
+                ->where('retailer.company_id', $company)
+                ->select('retailer.id', 'retailer.name')
+                ->groupBy('retailer.id', 'retailer.name')
+                ->orderBy('retailer.name')
+                ->get();
+        }
+
+        return $this->ok(['retailers' => $retailers]);
+    }
+
     public function updateRetailerWiseSale(Request $request, string $orderId)
     {
         $data = $request->validate([
@@ -1211,6 +1240,7 @@ class VanReportController extends Controller
             'lines.*.rate' => 'nullable|numeric|min:0',
             'lines.*.case_rate' => 'nullable|numeric|min:0',
             'retailer_id' => 'nullable|integer',
+            'order_by' => 'nullable|integer',
             'payment' => 'sometimes|array',
             'payment.cash' => 'nullable|numeric|min:0',
             'payment.online' => 'nullable|numeric|min:0',
@@ -1227,7 +1257,14 @@ class VanReportController extends Controller
             'lines' => $data['lines'],
             'retailer_id' => $data['retailer_id'] ?? null,
             'payment' => $data['payment'] ?? null,
-        ]);
+        ], function ($pid) use ($data) {
+            foreach ($data['lines'] as $l) {
+                if ((int) ($l['product_id'] ?? 0) === (int) $pid) {
+                    return [(float) ($l['rate'] ?? 0), (float) ($l['case_rate'] ?? 0)];
+                }
+            }
+            return [0, 0];
+        });
 
         return response()->json($result);
     }
@@ -1608,14 +1645,39 @@ class VanReportController extends Controller
         }
 
         // ── Retailer options for dropdown ─────────────────────────────────
-        $retailers = DB::table('retailer')
-            ->join('dealer_location_rate_list', 'dealer_location_rate_list.location_id', '=', 'retailer.location_id')
-            ->where('dealer_location_rate_list.dealer_id', $dealer)
-            ->where('retailer.company_id', $company)
-            ->select('retailer.id', 'retailer.name')
-            ->groupBy('retailer.id', 'retailer.name')
-            ->orderBy('retailer.name')
-            ->get();
+        $        // -- Order By (users mapped to login dealer) -----------------------------
+        $orderById = (int) ($order->user_id ?? 0);
+        $orderByUsers = DB::table('person')
+            ->join('dealer_location_rate_list', 'dealer_location_rate_list.user_id', '=', 'person.id')
+            ->whereIn('dealer_location_rate_list.dealer_id', [$dealer])
+            ->join('person_login', 'person_login.person_id', '=', 'person.id')
+            ->where('person.company_id', $company)
+            ->where('person_login.status', 1)
+            ->select(DB::raw("CONCAT_WS(' ', person.first_name, person.middle_name, person.last_name) as name"), 'person.id as id')
+            ->pluck('name', 'id');
+
+        // -- Retailer options for dropdown (filtered by selected order_by user) --
+        $selectedUserId = $orderById;
+        if ($selectedUserId > 0) {
+            $retailers = DB::table('dealer_location_rate_list')
+                ->join('retailer', 'retailer.location_id', '=', 'dealer_location_rate_list.location_id')
+                ->whereIn('dealer_location_rate_list.user_id', [$selectedUserId])
+                ->where('dealer_location_rate_list.company_id', $company)
+                ->where('retailer.status', 1)
+                ->pluck('retailer.name', 'retailer.id')
+                ->unique()
+                ->map(fn ($name, $id) => (object) ['id' => $id, 'name' => $name])
+                ->values();
+        } else {
+            $retailers = DB::table('retailer')
+                ->join('dealer_location_rate_list', 'dealer_location_rate_list.location_id', '=', 'retailer.location_id')
+                ->where('dealer_location_rate_list.dealer_id', $dealer)
+                ->where('retailer.company_id', $company)
+                ->select('retailer.id', 'retailer.name')
+                ->groupBy('retailer.id', 'retailer.name')
+                ->orderBy('retailer.name')
+                ->get();
+        }
 
         $curRetailer = $order->retailer_id
             ? DB::table('retailer')->where('id', $order->retailer_id)->where('company_id', $company)->first(['id', 'name'])
@@ -1628,6 +1690,8 @@ class VanReportController extends Controller
             'retailers_count'    => $retailers->count(),
             'current_retailer'   => $curRetailer ? ['id' => $curRetailer->id, 'name' => $curRetailer->name] : null,
             'current_retailer_in_list' => $retailers->contains(fn ($r) => (int) $r->id === (int) ($order->retailer_id ?? 0)),
+            'order_by'           => $orderById,
+            'order_by_users_cnt' => $orderByUsers->count(),
         ]));
 
         $responsePayload = [
@@ -1639,7 +1703,8 @@ class VanReportController extends Controller
             'sfa_reason' => $sfaReason,
             'van_editable' => $vanEditable,
             'van_reason' => $vanReason,
-            'retailer_id' => (int) ($order->retailer_id ?? 0),
+            'order_by' => $orderById,
+            'order_by_users' => $orderByUsers,            'retailer_id' => (int) ($order->retailer_id ?? 0),
             'van_retailers' => $retailers,
             'van_product_lines' => $vanProductLines,
             'payment' => $amounts,

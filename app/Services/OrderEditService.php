@@ -42,14 +42,72 @@ class OrderEditService
         [$vspd, $header] = $this->paymentRows($orderId, $company);
         $pay = $this->paymentState($vspd, $header);
 
+        $orderById = (int) ($order->user_id ?? 0);
+        $orderByUsers = DB::table('person')
+            ->join('dealer_location_rate_list', 'dealer_location_rate_list.user_id', '=', 'person.id')
+            ->whereIn('dealer_location_rate_list.dealer_id', [$dealer])
+            ->join('person_login', 'person_login.person_id', '=', 'person.id')
+            ->where('person.company_id', $company)
+            ->where('person_login.status', 1)
+            ->select(DB::raw("CONCAT_WS(' ', person.first_name, person.middle_name, person.last_name) as name"), 'person.id as id')
+            ->pluck('name', 'id');
+
+        $selectedUserId = $orderById;
+        if ($selectedUserId > 0) {
+            $retailers = DB::table('dealer_location_rate_list')
+                ->join('retailer', 'retailer.location_id', '=', 'dealer_location_rate_list.location_id')
+                ->whereIn('dealer_location_rate_list.user_id', [$selectedUserId])
+                ->where('dealer_location_rate_list.company_id', $company)
+                ->where('retailer.status', 1)
+                ->pluck('retailer.name', 'retailer.id')
+                ->unique()
+                ->map(fn ($name, $id) => (object) ['id' => (int) $id, 'name' => $name])
+                ->values();
+        } else {
+            $retailers = $this->retailers($dealer, $company, (string) $order->retailer_id);
+        }
+
+        $curRetailer = $order->retailer_id
+            ? DB::table('retailer')->where('id', $order->retailer_id)->where('company_id', $company)->first(['id', 'name'])
+            : null;
+        if ($curRetailer && !$retailers->contains(fn ($r) => (int) $r->id === (int) $curRetailer->id)) {
+            $retailers->push((object) ['id' => (int) $curRetailer->id, 'name' => $curRetailer->name]);
+        }
+
         return [
-            'retailer_id' => (string) $order->retailer_id,
-            'retailers' => $this->retailers($dealer, $company, (string) $order->retailer_id),
-            'lines' => $lines,
-            'load_products' => $stock->values(),
+            'order_id' => $orderId,
+            'order_type' => 'van',
+            'editable' => $pay['source'] !== null,
+            'reason' => null,
+            'sfa_editable' => false,
+            'sfa_reason' => null,
+            'van_editable' => $pay['source'] !== null,
+            'van_reason' => null,
+            'retailer_id' => (int) ($order->retailer_id ?? 0),
+            'order_by' => $orderById,
+            'order_by_users' => $orderByUsers,
+            'van_retailers' => $retailers,
+            'van_product_lines' => array_values($lines->map(fn ($l) => [
+                'product_id' => (int) $l->product_id,
+                'product_name' => $l->product_name,
+                'quantity' => (float) ($l->quantity ?? 0),
+                'case_quantity' => (float) ($l->case_quantity ?? 0),
+                'scheme_qty' => (float) ($l->scheme_qty ?? 0),
+                'rate' => (float) ($l->rate ?? 0),
+                'case_rate' => (float) ($l->case_rate ?? 0),
+                'quantity_per_case' => (float) ($l->qpc ?? 0),
+                'load_cases_remaining' => (float) ($l->load_cases_remaining ?? 0),
+            ])->all()),
+            'load_products' => array_values($stock->map(fn ($s) => [
+                'product_id' => (int) $s->product_id,
+                'name' => $s->name,
+                'qpc' => (float) ($s->qpc ?? 0),
+                'quantity_per_case' => (float) ($s->qpc ?? 0),
+                'cases' => (string) ($s->cases ?? 0),
+                'load_cases_remaining' => (float) ($s->cases ?? 0),
+            ])),
             'payment' => $pay['values'],
-            'payment_editable' => $pay['source'] !== null,
-            'outstanding' => (float) ($vspd->credit_amount ?? 0),
+            'product_lines' => [],
         ];
     }
 
@@ -147,6 +205,9 @@ class OrderEditService
                     ->contains(fn ($r) => (string) $r->id === (string) $in['retailer_id']);
                 abort_if(!$valid, 422, 'Invalid retailer.');
                 $header['retailer_id'] = (string) $in['retailer_id']; // string: large ids must not be rounded
+              }
+              if (isset($in['order_by']) && (int) $in['order_by'] !== (int) ($order->user_id ?? 0)) {
+                  $header['user_id'] = (int) $in['order_by'];
             }
             if (abs($delta) > 0.001) {
                 $header['total_sale_value'] = round((float) $order->total_sale_value + $delta, 2);

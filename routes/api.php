@@ -564,6 +564,7 @@ Route::prefix('reports')->group(function () {
     Route::get('/van/retailer-ledger',           [VanReportController::class, 'retailerLedger']);
     Route::get('/van/retailer-wise-sales',       [VanReportController::class, 'retailerWiseSales']);
     Route::get('/van/retailer-wise-sales/product-rate', [VanReportController::class, 'productRate']);
+    Route::get('/van/retailer-wise-sales/retailers-by-user', [VanReportController::class, 'retailersByUser']);
     Route::get('/van/retailer-wise',             [VanReportController::class, 'retailerWise']);
     Route::get('/claim/display',                 [ClaimReportController::class, 'display']);
     Route::get('/claim/display/{id}/download',   [ClaimReportController::class, 'download'])->whereNumber('id');
