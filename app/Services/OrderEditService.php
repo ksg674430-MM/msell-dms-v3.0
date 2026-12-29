@@ -8,6 +8,9 @@ use Illuminate\Support\Facades\Schema;
 class OrderEditService
 {
     private const COMPANY = 309;
+    // Keep false until load edit also adjusts dealer_balance_stock. Unload returns the
+    // remaining van stock to the dealer, so editing only the van creates wrong dealer stock.
+    private const VAN_LOAD_EDIT_ENABLED = false;
     private const MODES = ['cash' => 'cash_amount', 'online' => 'online_amount', 'cheque' => 'cheque_amount', 'other' => 'other_amount'];
 
     public function editData(string $orderId, int $dealer, int $company): array
@@ -28,88 +31,52 @@ class OrderEditService
             ->join('catalog_product as cp', 'cp.id', '=', 'd.product_id')
             ->where('d.order_id', $orderId)
             ->select('d.product_id', 'cp.name as product_name', 'd.quantity', 'd.case_quantity', 'd.scheme_qty',
-                'd.rate', 'd.case_rate', 'cp.quantity_per_case as qpc')
+                'cp.quantity_per_case as qpc')
             ->get();
         foreach ($lines as $l) {
             $l->load_cases_remaining = (float) ($stock[$l->product_id]->cases ?? 0);
             $l->product_id = (int) $l->product_id;
             $l->qpc = (float) $l->qpc;
         }
-        foreach ($stock as $s) {
-            $s->product_id = (int) $s->product_id;
+        foreach ($stock as $row) {
+            $row->product_id = (int) $row->product_id;
         }
 
         [$vspd, $header] = $this->paymentRows($orderId, $company);
         $pay = $this->paymentState($vspd, $header);
 
-        $orderById = (int) ($order->user_id ?? 0);
-        $orderByUsers = DB::table('person')
-            ->join('dealer_location_rate_list', 'dealer_location_rate_list.user_id', '=', 'person.id')
-            ->whereIn('dealer_location_rate_list.dealer_id', [$dealer])
-            ->join('person_login', 'person_login.person_id', '=', 'person.id')
-            ->where('person.company_id', $company)
-            ->where('person_login.person_status', 1)
-            ->select(DB::raw("CONCAT_WS(' ', person.first_name, person.middle_name, person.last_name) as name"), 'person.id as id')
-            ->pluck('name', 'id');
-
-        $selectedUserId = $orderById;
-        if ($selectedUserId > 0) {
-            $retailers = DB::table('dealer_location_rate_list')
-                ->join('retailer', 'retailer.location_id', '=', 'dealer_location_rate_list.location_id')
-                ->whereIn('dealer_location_rate_list.user_id', [$selectedUserId])
-                ->where('dealer_location_rate_list.company_id', $company)
-                ->where('retailer.status', 1)
-                ->pluck('retailer.name', 'retailer.id')
-                ->unique()
-                ->map(fn ($name, $id) => (object) ['id' => (int) $id, 'name' => $name])
-                ->values();
-        } else {
-            $retailers = $this->retailers($dealer, $company, (string) $order->retailer_id);
-        }
-
-        $curRetailer = $order->retailer_id
-            ? DB::table('retailer')->where('id', $order->retailer_id)->where('company_id', $company)->first(['id', 'name'])
-            : null;
-        if ($curRetailer && !$retailers->contains(fn ($r) => (int) $r->id === (int) $curRetailer->id)) {
-            $retailers->push((object) ['id' => (int) $curRetailer->id, 'name' => $curRetailer->name]);
+        // IDs stay strings: large ids are rounded by JavaScript numbers
+        $orderBy = (string) ($order->user_id ?? '');
+        $users = $this->users($dealer, $company);
+        if ($orderBy !== '' && !$users->contains(fn ($u) => (string) $u->id === $orderBy)) {
+            $current = DB::table('person')->where('id', $orderBy)
+                ->select(DB::raw('CAST(id AS CHAR) as id'), DB::raw("CONCAT_WS(' ', first_name, NULLIF(middle_name, ''), last_name) as name"))
+                ->first();
+            if ($current) {
+                $users->push($current);
+            }
         }
 
         return [
-            'order_id' => $orderId,
-            'order_type' => 'van',
-            'editable' => $pay['source'] !== null,
-            'reason' => null,
-            'sfa_editable' => false,
-            'sfa_reason' => null,
-            'van_editable' => $pay['source'] !== null,
-            'van_reason' => null,
-            'retailer_id' => (int) ($order->retailer_id ?? 0),
-            'order_by' => $orderById,
-            'order_by_users' => $orderByUsers,
-            'van_retailers' => $retailers,
-            'van_product_lines' => array_values($lines->map(fn ($l) => [
-                'product_id' => (int) $l->product_id,
-                'product_name' => $l->product_name,
-                'quantity' => (float) ($l->quantity ?? 0),
-                'case_quantity' => (float) ($l->case_quantity ?? 0),
-                'scheme_qty' => (float) ($l->scheme_qty ?? 0),
-                'rate' => (float) ($l->rate ?? 0),
-                'case_rate' => (float) ($l->case_rate ?? 0),
-                'quantity_per_case' => (float) ($l->qpc ?? 0),
-                'load_cases_remaining' => (float) ($l->load_cases_remaining ?? 0),
-            ])->all()),
-           'load_products' => $stock->map(fn ($s) => [
-                'product_id' => (int) $s->product_id,
-                'name' => $s->name,
-                'qpc' => (float) ($s->qpc ?? 0),
-                'quantity_per_case' => (float) ($s->qpc ?? 0),
-                'cases' => (string) ($s->cases ?? 0),
-                'load_cases_remaining' => (float) ($s->cases ?? 0),
-            ])->values()->all(),
-            
+            'retailer_id' => (string) $order->retailer_id,
+            // default list: every retailer in the locations mapped to this dealer
+            'retailers' => $this->retailers($dealer, $company, (string) $order->retailer_id),
+            'order_by' => $orderBy,
+            'order_by_users' => $users,
+            'lines' => $lines,
+            'load_products' => $stock->values(),
             'payment' => $pay['values'],
-            'product_lines' => [],
+            'payment_editable' => $pay['source'] !== null,
+            'outstanding' => (float) ($vspd->credit_amount ?? 0),
         ];
+    }
+
+    /** Retailers in the locations mapped to one user of this dealer. */
+    public function userRetailers(int $dealer, int $company, string $userId): array
+    {
+        abort_if($company !== self::COMPANY, 403, 'Order edit is not enabled for this company.');
+
+        return ['retailers' => $this->retailerQuery($dealer, $company)->where('l.user_id', $userId)->get()];
     }
 
     /** $rateFor(productId) returns [pcsRate, caseRate]. It is used only for newly added products. */
@@ -138,6 +105,7 @@ class OrderEditService
                 abort_if(isset($new[$pid]), 422, 'Duplicate product row.');
                 abort_if(!isset($stock[$pid]), 422, "Product {$pid} is not in the van load.");
                 [$rate, $caseRate] = isset($old[$pid]) ? [$old[$pid]->rate, $old[$pid]->case_rate] : $rateFor($pid);
+                abort_if(!isset($old[$pid]) && (float) $rate <= 0 && (float) $caseRate <= 0, 422, "No rate found for product {$pid}.");
                 $new[$pid] = [
                     'quantity' => (int) ($l['quantity'] ?? 0),
                     'case_quantity' => (float) ($l['case_quantity'] ?? 0),
@@ -201,14 +169,16 @@ class OrderEditService
 
             // Order header
             $header = ['updated_at' => now()];
+            if (!empty($in['order_by']) && (string) $in['order_by'] !== (string) $order->user_id) {
+                $valid = $this->users($dealer, $company)->contains(fn ($u) => (string) $u->id === (string) $in['order_by']);
+                abort_if(!$valid, 422, 'Invalid Order By user.');
+                $header['user_id'] = (string) $in['order_by'];
+            }
             if (!empty($in['retailer_id']) && (string) $in['retailer_id'] !== (string) $order->retailer_id) {
                 $valid = $this->retailers($dealer, $company, (string) $order->retailer_id)
                     ->contains(fn ($r) => (string) $r->id === (string) $in['retailer_id']);
                 abort_if(!$valid, 422, 'Invalid retailer.');
                 $header['retailer_id'] = (string) $in['retailer_id']; // string: large ids must not be rounded
-              }
-              if (isset($in['order_by']) && (int) $in['order_by'] !== (int) ($order->user_id ?? 0)) {
-                  $header['user_id'] = (int) $in['order_by'];
             }
             if (abs($delta) > 0.001) {
                 $header['total_sale_value'] = round((float) $order->total_sale_value + $delta, 2);
@@ -301,7 +271,7 @@ class OrderEditService
             }
 
             $after = $this->snapshot($orderId, $loadId, $company);
-            $pick = fn ($x) => $this->clean(json_decode(json_encode([$x['order'], $x['details'], $x['payment']]), true));
+            $pick = fn ($x) => $this->clean(json_decode(json_encode([$x['order'], $x['details'], $x['payment'], $x['header']]), true));
             abort_if($pick($before) == $pick($after), 422, 'No changes to save.');
             $this->audit($in, $orderId, $before, $after);
 
@@ -312,6 +282,8 @@ class OrderEditService
     /** lines: [{product_id, expected_remaining, change}] in cases. Dealer stock is not touched. */
     public function vanLoadUpdate(array $in): array
     {
+        abort_if(!self::VAN_LOAD_EDIT_ENABLED, 422, 'Load quantity editing is disabled until dealer stock adjustment is added.');
+
         return DB::transaction(function () use ($in) {
             ['load_id' => $loadId, 'dealer_id' => $dealer, 'company_id' => $company] = $in;
             $load = $this->load($loadId, $dealer, $company);
@@ -442,13 +414,21 @@ class OrderEditService
         abort_if(DB::table('order_edits')->where('company_id', $company)->where('order_id', $id)->exists(), 422, 'This has already been edited once.');
     }
 
+    private function retailerQuery(int $dealer, int $company)
+    {
+        return DB::table('retailer')
+            ->join('dealer_location_rate_list as l', 'l.location_id', '=', 'retailer.location_id')
+            ->where('l.dealer_id', $dealer)
+            ->where('retailer.company_id', $company)
+            ->where('retailer.retailer_status', 1)
+            ->select(DB::raw('CAST(retailer.id AS CHAR) as id'), 'retailer.name')
+            ->distinct()
+            ->orderBy('retailer.name');
+    }
+
     private function retailers(int $dealer, int $company, string $currentId)
     {
-        $list = DB::table('retailer')
-            ->join('dealer_location_rate_list as l', 'l.location_id', '=', 'retailer.location_id')
-            ->where('l.dealer_id', $dealer)->where('retailer.company_id', $company)
-            ->select(DB::raw('CAST(retailer.id AS CHAR) as id'), 'retailer.name')
-            ->distinct()->orderBy('retailer.name')->get();
+        $list = $this->retailerQuery($dealer, $company)->get();
         if (!$list->contains(fn ($r) => (string) $r->id === $currentId)) {
             $cur = DB::table('retailer')->where('id', $currentId)->where('company_id', $company)
                 ->select(DB::raw('CAST(id AS CHAR) as id'), 'name')->first();
@@ -457,6 +437,20 @@ class OrderEditService
             }
         }
         return $list;
+    }
+
+    private function users(int $dealer, int $company)
+    {
+        return DB::table('person')
+            ->join('dealer_location_rate_list as l', 'l.user_id', '=', 'person.id')
+            ->join('person_login', 'person_login.person_id', '=', 'person.id')
+            ->where('l.dealer_id', $dealer)
+            ->where('person.company_id', $company)
+            ->where('person_login.person_status', 1)
+            ->select(DB::raw('CAST(person.id AS CHAR) as id'), DB::raw("CONCAT_WS(' ', person.first_name, NULLIF(person.middle_name, ''), person.last_name) as name"))
+            ->distinct()
+            ->orderBy('name')
+            ->get();
     }
 
     private function paymentRows(string $orderId, int $company): array
@@ -516,44 +510,22 @@ class OrderEditService
         DB::table('ss_van_sales_order_details')->where('order_id', $loadId)
             ->where('product_id', $pid)->where('company_id', $company)
             ->update(['cases' => (string) $cases]);
+        $saved = DB::table('ss_van_sales_order_details')->where('order_id', $loadId)
+            ->where('product_id', $pid)->where('company_id', $company)->value('cases');
+        abort_if(abs((float) $saved - $cases) > 0.001, 422, 'Van stock column cannot store decimal cases.');
     }
-
-    // private function logPayment(object $old, int $userId): void
-    // {
-    //     $new = DB::table('van_sale_payment_details')->where('id', $old->id)->first();
-    //     $log = (array) $new;
-    //     unset($log['id']);
-    //     foreach (self::MODES as $col) {
-    //         $log[$col] = (float) ($new->$col ?? 0) - (float) ($old->$col ?? 0);
-    //     }
-    //     $log = array_merge($log, [
-    //         'payment_id' => $old->id, 'order_due' => $new->credit_amount, 'amount' => 0, 'adujment_amount' => 0,
-    //         'flag' => 'order_edit', 'updated_by' => $userId ?: null, 'updated_at' => now(), 'server_date_time' => now(),
-    //     ]);
-    //     $columns = array_flip(Schema::getColumnListing('van_sale_payment_details_log'));
-    //     DB::table('van_sale_payment_details_log')->insert(array_intersect_key($log, $columns));
-    // }
 
     private function logPayment(object $old, int $userId): void
     {
         $new = DB::table('van_sale_payment_details')->where('id', $old->id)->first();
         $log = (array) $new;
         unset($log['id']);
-
-        // Delta for all collection modes AND credit_amount
         foreach (array_merge(array_values(self::MODES), ['credit_amount']) as $col) {
             $log[$col] = (float) ($new->$col ?? 0) - (float) ($old->$col ?? 0);
         }
-
         $log = array_merge($log, [
-            'payment_id'      => $old->id,
-            'order_due'       => $new->credit_amount,
-            'amount'          => 0,
-            'adujment_amount' => 0,
-            'flag'            => 'order_edit',
-            'updated_by'      => $userId ?: null,
-            'updated_at'      => now(),
-            'server_date_time'=> now(),
+            'payment_id' => $old->id, 'order_due' => $new->credit_amount, 'amount' => 0, 'adujment_amount' => 0,
+            'flag' => 'order_edit', 'updated_by' => $userId ?: null, 'updated_at' => now(), 'server_date_time' => now(),
         ]);
         $columns = array_flip(Schema::getColumnListing('van_sale_payment_details_log'));
         DB::table('van_sale_payment_details_log')->insert(array_intersect_key($log, $columns));

@@ -574,6 +574,7 @@ Route::prefix('reports')->group(function () {
     Route::post('/van/retailer-wise-sales/{orderId}/van-sale-update', [OrderEditController::class, 'updateVanSale']);
     Route::post('/van/retailer-wise-sales/{orderId}/revert', [OrderEditController::class, 'revertEdit']);
     Route::post('/van/van-load/{loadId}/update', [OrderEditController::class, 'updateVanLoad']);
+    Route::get('/van/retailer-wise-sales/retailers-by-user', [OrderEditController::class, 'orderByRetailers']);
 
      });
     // Dispatch Order
