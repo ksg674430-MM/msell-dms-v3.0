@@ -88,8 +88,7 @@ class RetailerController extends Controller
                LEFT JOIN location_3 l3            ON l3.id = l4.location_3_id
                LEFT JOIN _retailer_outlet_type ot ON ot.id = r.outlet_type_id
               WHERE {$whereSql}
-              ORDER BY r.id DESC
-              LIMIT 500",
+              ORDER BY r.id DESC,
             $bindings
         );
 
