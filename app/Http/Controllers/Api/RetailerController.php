@@ -35,20 +35,25 @@ class RetailerController extends Controller
             $where[]    = "r.name LIKE ?";
             $bindings[] = "%{$name}%";
         }
+
         if ($outlet = $request->input('outlet_type_id')) {
             $where[]    = "r.outlet_type_id = ?";
             $bindings[] = (int) $outlet;
         }
+
         if ($loc = $request->input('location_id')) {
             $where[]    = "r.location_id = ?";
             $bindings[] = (int) $loc;
         }
+
         if ($state = $request->input('state_id')) {
             $where[]    = "r.state_id_retailer = ?";
             $bindings[] = (int) $state;
         }
+
         // Active filter (default: active only)
         $active = $request->input('active', 'yes');
+
         if ($active !== 'all') {
             $where[] = "r.retailer_status = " . ($active === 'no' ? '0' : '1');
         }
@@ -56,7 +61,8 @@ class RetailerController extends Controller
         $whereSql = implode(' AND ', $where);
 
         $rows = DB::select(
-            "SELECT r.id,
+            "SELECT
+                    r.id,
                     r.retailer_code,
                     r.name,
                     r.address,
@@ -76,19 +82,19 @@ class RetailerController extends Controller
                     r.lat_long,
                     r.mncmcclatcellid,
                     r.contact_per_name,
-                    l7.name          AS beat_name,
-                    l6.name          AS city_name,
-                    l3.state_code    AS state_code,
+                    l7.name AS beat_name,
+                    l6.name AS city_name,
+                    l3.state_code AS state_code,
                     ot.outlet_type
-               FROM retailer r
-               LEFT JOIN location_7 l7            ON l7.id = r.location_id
-               LEFT JOIN location_6 l6            ON l6.id = l7.location_6_id
-               LEFT JOIN location_5 l5            ON l5.id = l6.location_5_id
-               LEFT JOIN location_4 l4            ON l4.id = l5.location_4_id
-               LEFT JOIN location_3 l3            ON l3.id = l4.location_3_id
-               LEFT JOIN _retailer_outlet_type ot ON ot.id = r.outlet_type_id
-              WHERE {$whereSql}
-              ORDER BY r.id DESC,
+                FROM retailer r
+                LEFT JOIN location_7 l7 ON l7.id = r.location_id
+                LEFT JOIN location_6 l6 ON l6.id = l7.location_6_id
+                LEFT JOIN location_5 l5 ON l5.id = l6.location_5_id
+                LEFT JOIN location_4 l4 ON l4.id = l5.location_4_id
+                LEFT JOIN location_3 l3 ON l3.id = l4.location_3_id
+                LEFT JOIN _retailer_outlet_type ot ON ot.id = r.outlet_type_id
+                WHERE {$whereSql}
+                ORDER BY r.id DESC",
             $bindings
         );
 
