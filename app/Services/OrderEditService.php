@@ -297,12 +297,33 @@ class OrderEditService
     /** lines: [{product_id, expected_remaining, change}] in cases. Dealer stock is not touched. */
     public function vanLoadUpdate(array $in): array
     {
-        abort_if(!self::VAN_LOAD_EDIT_ENABLED, 422, 'Load quantity editing is disabled until dealer stock adjustment is added.');
+        ['load_id' => $loadId, 'dealer_id' => $dealer, 'company_id' => $company] = $in;
 
-        return DB::transaction(function () use ($in) {
-            ['load_id' => $loadId, 'dealer_id' => $dealer, 'company_id' => $company] = $in;
+        $hasStockChanges = false;
+        foreach (($in['lines'] ?? []) as $l) {
+            if (abs((float) ($l['change'] ?? 0)) > 0.0005) {
+                $hasStockChanges = true;
+                break;
+            }
+        }
+
+        if ($hasStockChanges) {
+            abort_if(!self::VAN_LOAD_EDIT_ENABLED, 422, 'Load quantity editing is disabled until dealer stock adjustment is added.');
+        }
+
+        return DB::transaction(function () use ($in, $loadId, $dealer, $company) {
             $load = $this->load($loadId, $dealer, $company);
             $this->guard($load->sale_date, $loadId, $company);
+
+            // Driver name update (independent of stock editing)
+            if (isset($in['driver_name']) && (string) $in['driver_name'] !== (string) ($load->driver_name ?? '')) {
+                DB::table('ss_van_sales_order')->where('order_id', $loadId)
+                    ->update(['driver_name' => (string) $in['driver_name']]);
+            }
+
+            if (!$hasStockChanges) {
+                return ['status' => true, 'message' => 'Van load updated successfully.'];
+            }
 
             $rows = fn () => DB::table('ss_van_sales_order_details')
                 ->where('order_id', $loadId)->where('company_id', $company)->lockForUpdate()->get();

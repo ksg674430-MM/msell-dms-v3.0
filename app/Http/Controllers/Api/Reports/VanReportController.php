@@ -641,7 +641,7 @@ public function retailerWiseSalesFilters(Request $request)
             ->where('company_id', $company)
             ->where('status', 1)
             ->orderBy('name')
-            ->get(['id', 'name', 'sku_name']);
+            ->get(['id', 'name']);
 
         $users = DB::table('person')
             ->join('dealer_location_rate_list as l', 'l.user_id', '=', 'person.id')
@@ -656,7 +656,7 @@ public function retailerWiseSalesFilters(Request $request)
 
         return $this->ok([
             'retailers' => $retailers,
-            'skus' => $skus->map(fn ($p) => ['id' => (string) $p->id, 'name' => $p->name . ($p->sku_name ? ' (' . $p->sku_name . ')' : '')]),
+            'skus' => $skus->map(fn ($p) => ['id' => (string) $p->id, 'name' => $p->name]),
             'users' => $users,
         ]);
     }
