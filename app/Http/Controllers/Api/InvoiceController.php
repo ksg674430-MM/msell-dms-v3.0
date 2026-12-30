@@ -13,7 +13,7 @@ use SimpleSoftwareIO\QrCode\Facades\QrCode;
 
 class InvoiceController extends Controller
 {
-    private const EDIT_DELETE_COMPANIES = [44];
+    private const EDIT_DELETE_COMPANIES = [44, 213];
 
     public function index(Request $request): JsonResponse
     {
