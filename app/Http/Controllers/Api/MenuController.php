@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 class MenuController extends Controller
 {
     private const ADMIN_ONLY_COMPANIES = [405];
+    private const ADMIN_ROLES = ['super admin', 'admin'];
 
     public function index(Request $request)
     {
@@ -21,7 +22,8 @@ class MenuController extends Controller
 
         $config = require config_path('menu.php');
         $adminOnly = strcasecmp($roleName, 'Super Admin') === 0 && in_array($companyId, self::ADMIN_ONLY_COMPANIES, true);
-        $items  = $this->assignedMenu($companyId, $roleName, $config, $adminOnly) ?: $this->visibleTree($config, $roleName, $companyId, $appEnv, $adminOnly);
+        $assigned = in_array(strtolower($roleName), self::ADMIN_ROLES, true) ? [] : $this->assignedMenu($companyId, $roleName, $config);
+        $items  = $assigned ?: $this->visibleTree($config, $roleName, $companyId, $appEnv, $adminOnly);
 
         $visible = [];
 
@@ -60,7 +62,7 @@ class MenuController extends Controller
         ]);
     }
 
-    private function assignedMenu(int $companyId, string $roleName, array $config, bool $adminOnly): array
+    private function assignedMenu(int $companyId, string $roleName, array $config): array
     {
         try {
             $modules = DB::table('web_module as w')
@@ -95,7 +97,7 @@ class MenuController extends Controller
         $rules = $this->routeRules($config);
         $routeSlugs = $this->routeSlugs($config);
         $usedSlugs = [];
-        $build = function (int $depth, $parentId) use (&$build, &$usedSlugs, $levels, $rules, $routeSlugs, $roleName, $companyId, $adminOnly) {
+        $build = function (int $depth, $parentId) use (&$build, &$usedSlugs, $levels, $rules, $routeSlugs, $roleName, $companyId) {
             [$rows, $prefix] = $levels[$depth];
             $nodes = [];
             foreach ($depth ? $rows->where('parent', $parentId) : $rows as $row) {
@@ -110,7 +112,7 @@ class MenuController extends Controller
                 if ($route === null) {
                     continue;
                 }
-                if ($this->allowed($rules[$route] ?? [], $roleName, $companyId, $adminOnly)) {
+                if ($this->allowed($rules[$route] ?? [], $roleName, $companyId)) {
                     $slug = $routeSlugs[$route] ?? null;
                     if ($slug !== null && !isset($usedSlugs[$slug])) {
                         $node['slug'] = $usedSlugs[$slug] = $slug;
@@ -141,11 +143,10 @@ class MenuController extends Controller
         $rules = [];
         foreach ($nodes as $node) {
             $roles = $node['roles'] ?? $inherited['roles'] ?? [];
-            $admin = !empty($node['admin']) || !empty($inherited['admin']);
             if (!empty($node['route'])) {
-                $rules[$node['route']] = ['roles' => $roles, 'admin' => $admin] + array_intersect_key($node, array_flip(['companies', 'exclude_companies']));
+                $rules[$node['route']] = ['roles' => $roles] + array_intersect_key($node, array_flip(['companies', 'exclude_companies']));
             }
-            $rules += $this->routeRules($node['children'] ?? [], ['roles' => $roles, 'admin' => $admin]);
+            $rules += $this->routeRules($node['children'] ?? [], ['roles' => $roles]);
         }
         return $rules;
     }
