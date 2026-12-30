@@ -569,17 +569,37 @@ class OrderEditService
     private function logPayment(object $old, int $userId): void
     {
         $new = DB::table('van_sale_payment_details')->where('id', $old->id)->first();
-        $log = (array) $new;
-        unset($log['id']);
-        foreach (array_merge(array_values(self::MODES), ['credit_amount']) as $col) {
-            $log[$col] = (float) ($new->$col ?? 0) - (float) ($old->$col ?? 0);
-        }
-        $log = array_merge($log, [
-            'payment_id' => $old->id, 'order_due' => $new->credit_amount, 'amount' => 0, 'adujment_amount' => 0,
-            'flag' => 'order_edit', 'updated_by' => $userId ?: null, 'updated_at' => now(), 'server_date_time' => now(),
-        ]);
+
         $columns = array_flip(Schema::getColumnListing('van_sale_payment_details_log'));
-        DB::table('van_sale_payment_details_log')->insert(array_intersect_key($log, $columns));
+
+        $update = [];
+        foreach (array_merge(array_values(self::MODES), ['credit_amount']) as $col) {
+            if (isset($columns[$col])) {
+                $update[$col] = round((float) ($new->$col ?? 0) - (float) ($old->$col ?? 0), 2);
+            }
+        }
+
+        $existing = DB::table('van_sale_payment_details_log')
+            ->where('payment_id', $old->id)
+            ->first();
+
+        if ($existing) {
+            // Only update payment detail amounts; keep flag and all other columns unchanged
+            DB::table('van_sale_payment_details_log')->where('id', $existing->id)->update($update);
+        } else {
+            $log = [
+                'payment_id' => $old->id,
+                'order_due' => (float) $new->credit_amount,
+                'amount' => 0,
+                'adujment_amount' => 0,
+                'flag' => 'order_edit',
+                'updated_by' => $userId ?: null,
+                'updated_at' => now(),
+                'server_date_time' => now(),
+            ];
+            $log = array_merge($log, $update);
+            DB::table('van_sale_payment_details_log')->insert(array_intersect_key($log, $columns));
+        }
     }
 
     private function audit(array $in, string $id, array $before, array $after, string $type = 'van_sale'): void
