@@ -311,7 +311,7 @@ class OrderEditService
             abort_if(!self::VAN_LOAD_EDIT_ENABLED, 422, 'Load quantity editing is disabled until dealer stock adjustment is added.');
         }
 
-        return DB::transaction(function () use ($in, $loadId, $dealer, $company) {
+        return DB::transaction(function () use ($in, $loadId, $dealer, $company, $hasStockChanges) {
             $load = $this->load($loadId, $dealer, $company);
             $this->guard($load->sale_date, $loadId, $company);
 
