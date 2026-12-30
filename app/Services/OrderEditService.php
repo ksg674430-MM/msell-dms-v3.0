@@ -19,7 +19,7 @@ class OrderEditService
         $loadId = $this->loadId($orderId);
         abort_if($loadId === '', 422, 'Only Van Sale orders can be edited.');
         $this->guard($order->date, $orderId, $company);
-        $this->load($loadId, $dealer, $company);
+        $load = $this->load($loadId, $dealer, $company);
 
         $stock = DB::table('ss_van_sales_order_details as s')
             ->join('catalog_product as cp', 'cp.id', '=', 's.product_id')
@@ -59,6 +59,8 @@ class OrderEditService
 
         return [
             'retailer_id' => (string) $order->retailer_id,
+            'driver_name' => (string) ($load->driver_name ?? ''),
+            'discount' => (float) ($order->discount ?? 0),
             // default list: every retailer in the locations mapped to this dealer
             'retailers' => $this->retailers($dealer, $company, (string) $order->retailer_id),
             'order_by' => $orderBy,
@@ -89,7 +91,7 @@ class OrderEditService
             $loadId = $this->loadId($orderId);
             abort_if($loadId === '', 422, 'Only Van Sale orders can be edited.');
             $this->guard($order->date, $orderId, $company);
-            $this->load($loadId, $dealer, $company);
+            $load = $this->load($loadId, $dealer, $company);
 
             $before = $this->snapshot($orderId, $loadId, $company);
             abort_if($before['payment_count'] > 1, 422, 'This order has more than one payment row.');
@@ -139,6 +141,11 @@ class OrderEditService
             }
             $delta = round($newNet - $oldNet, 2);
 
+            // Discount change (order-level SFA discount)
+            $oldDiscount = round((float) ($order->discount ?? 0), 2);
+            $newDiscount = isset($in['discount']) ? round((float) $in['discount'], 2) : $oldDiscount;
+            $discountDelta = round($newDiscount - $oldDiscount, 2);
+
             // Payment and outstanding
             $vspd = $before['payment'];
             $payChanges = [];
@@ -160,10 +167,11 @@ class OrderEditService
                 }
             }
 
+            $totalChange = round($delta - $discountDelta, 2);
             $due = null;
-            if (abs($delta) > 0.001) {
+            if (abs($totalChange) > 0.001) {
                 abort_if(!$vspd, 422, 'Cannot change order value: no payment record for this order.');
-                $due = round((float) $vspd->credit_amount + $delta, 2);
+                $due = round((float) $vspd->credit_amount + $totalChange, 2);
                 abort_if($due < 0, 422, 'Outstanding amount cannot go below 0.');
             }
 
@@ -180,9 +188,16 @@ class OrderEditService
                 abort_if(!$valid, 422, 'Invalid retailer.');
                 $header['retailer_id'] = (string) $in['retailer_id']; // string: large ids must not be rounded
             }
-            if (abs($delta) > 0.001) {
-                $header['total_sale_value'] = round((float) $order->total_sale_value + $delta, 2);
-                $header['amount'] = round((float) $order->amount + $delta, 2);
+            if (isset($in['driver_name']) && (string) $in['driver_name'] !== (string) ($load->driver_name ?? '')) {
+                DB::table('ss_van_sales_order')->where('order_id', $loadId)
+                    ->update(['driver_name' => (string) $in['driver_name']]);
+            }
+            if (abs($delta) > 0.001 || abs($discountDelta) > 0.001) {
+                if (abs($delta) > 0.001) {
+                    $header['total_sale_value'] = round((float) $order->total_sale_value + $delta, 2);
+                }
+                $header['amount'] = round((float) $order->amount + $delta - $discountDelta, 2);
+                $header['discount'] = $newDiscount;
             }
             DB::table('user_sales_order')->where('order_id', $orderId)->update($header);
             if (isset($header['retailer_id'])) {

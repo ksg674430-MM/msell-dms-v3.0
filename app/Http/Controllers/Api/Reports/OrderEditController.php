@@ -24,6 +24,8 @@ class OrderEditController extends VanReportController
             'lines.*.scheme_qty' => 'required|integer|min:0',
             'retailer_id' => ['nullable', 'regex:/^\d+$/'],
             'order_by' => ['nullable', 'regex:/^\d+$/'],
+            'driver_name' => 'nullable|string|max:255',
+            'discount' => 'nullable|numeric|min:0',
             'payment' => 'nullable|array',
             'payment.*' => 'numeric|min:0',
         ]);

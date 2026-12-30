@@ -560,9 +560,11 @@ Route::prefix('reports')->group(function () {
     Route::get('/ledger/retailer-payment',       [LedgerReportController::class, 'retailerPayment']);
     Route::get('/ledger/distributor',            [LedgerReportController::class, 'distributorLedger']);
     Route::get('/van/ss-sales',                  [VanReportController::class, 'ssVanSales']);
-    Route::get('/van/sales',                     [VanReportController::class, 'vanSales']);
+Route::get('/van/sales',                   [VanReportController::class, 'vanSales']);
+Route::get('/van/sales/filters',           [VanReportController::class, 'vanSalesFilters']);
     Route::get('/van/retailer-ledger',           [VanReportController::class, 'retailerLedger']);
     Route::get('/van/retailer-wise-sales',       [VanReportController::class, 'retailerWiseSales']);
+Route::get('/van/retailer-wise-sales/filters', [VanReportController::class, 'retailerWiseSalesFilters']);
     Route::get('/van/retailer-wise-sales/product-rate', [VanReportController::class, 'productRate']);
     Route::get('/van/retailer-wise-sales/retailers-by-user', [VanReportController::class, 'retailersByUser']);
     Route::get('/van/retailer-wise',             [VanReportController::class, 'retailerWise']);
