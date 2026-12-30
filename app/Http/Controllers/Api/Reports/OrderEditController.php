@@ -51,10 +51,10 @@ class OrderEditController extends VanReportController
     public function updateVanLoad(Request $request, string $loadId, OrderEditService $service)
     {
 $data = $request->validate([
-            'lines' => 'required|array|min:1',
-            'lines.*.product_id' => 'required|integer',
-            'lines.*.expected_remaining' => 'required|numeric',
-            'lines.*.change' => 'required|numeric',
+            'lines' => 'nullable|array',
+            'lines.*.product_id' => 'required_with:lines|integer',
+            'lines.*.expected_remaining' => 'required_with:lines|numeric',
+            'lines.*.change' => 'required_with:lines|numeric',
             'driver_name' => 'nullable|string|max:255',
         ]);
 

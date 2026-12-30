@@ -10,7 +10,7 @@ class OrderEditService
     private const COMPANY = 309;
     // Keep false until load edit also adjusts dealer_balance_stock. Unload returns the
     // remaining van stock to the dealer, so editing only the van creates wrong dealer stock.
-    private const VAN_LOAD_EDIT_ENABLED = false;
+    private const VAN_LOAD_EDIT_ENABLED = true;
     private const MODES = ['cash' => 'cash_amount', 'online' => 'online_amount', 'cheque' => 'cheque_amount', 'other' => 'other_amount'];
 
     public function editData(string $orderId, int $dealer, int $company): array
@@ -342,6 +342,21 @@ class OrderEditService
                 $cases = round((float) $row->cases + (float) $l['change'], 3);
                 abort_if($cases + $loose < -0.0005, 422, 'Load qty cannot be less than the sold qty.');
                 $this->setStock($loadId, $pid, $company, $cases);
+
+                // Adjust dealer_balance_stock: van load change is opposite to dealer stock
+                $change = (float) $l['change'];
+                if (abs($change) > 0.0005) {
+                    $dbsRow = DB::table('dealer_balance_stock')
+                        ->where('dealer_id', $dealer)->where('product_id', $pid)
+                        ->orderBy('id', 'desc')->lockForUpdate()->first();
+                    if ($dbsRow) {
+                        DB::table('dealer_balance_stock')->where('id', $dbsRow->id)->update([
+                            'stock_case' => round((float) $dbsRow->stock_case - $change, 3),
+                            'server_date_time' => now(),
+                            'last_updated_at' => now(),
+                        ]);
+                    }
+                }
             }
 
             $this->audit($in, $loadId, ['load' => $before->all()], ['load' => $rows()->all()], 'van_load');
