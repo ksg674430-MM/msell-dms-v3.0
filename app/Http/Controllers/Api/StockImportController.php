@@ -7,6 +7,7 @@ use App\Support\RateList;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use App\Services\StockService;
+use App\Support\DealerBalanceStock;
 use Illuminate\Support\Facades\DB;
 
 class StockImportController extends Controller
@@ -217,17 +218,21 @@ class StockImportController extends Controller
                 }
 
                 app(StockService::class)->receive(
-                    $dealerId, (int) $productId, (string) $batchNo, (string) $mfgDate, (float) $mrp, (float) $qty,
-                    [
-                        'rate'        => (float) $rate,
-                        'dealer_rate' => (float) $rate,
-                        'person_id'   => $userId,
-                        'csa_id'      => $csaId,
-                        'expire'      => $mfgDate,
-                        'company_id'  => $companyId,
-                    ],
-                    ['dealer_rate' => (float) $rate, 'expire' => $mfgDate]
-                );
+                        $dealerId, (int) $productId, (string) $batchNo, (string) $mfgDate, (float) $mrp, (float) $qty,
+                        [
+                            'rate'        => (float) $rate,
+                            'dealer_rate' => (float) $rate,
+                            'person_id'   => $userId,
+                            'csa_id'      => $csaId,
+                            'expire'      => $mfgDate,
+                            'company_id'  => $companyId,
+                        ],
+                        ['dealer_rate' => (float) $rate, 'expire' => $mfgDate]
+                    );
+
+                    if ($companyId === DealerBalanceStock::COMPANY_ID) {
+                        DealerBalanceStock::replace($companyId, $dealerId, $productId, $mfgDate, (float) $mrp, (float) $qty, 0, (string) $user->quantity_type === '0');
+                    }
 
                 $inserted++;
                 $importedCodes[] = $itemCode;
