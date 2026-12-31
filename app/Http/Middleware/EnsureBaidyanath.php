@@ -24,7 +24,7 @@ class EnsureBaidyanath
         if ($actualCompany !== (int) $companyId) {
             return response()->json([
                 'status'  => false,
-                'message' => "This endpoint is only available for company {$companyId}.",
+                'message' => 'This page is not available for your company.',
             ], 403);
         }
 
