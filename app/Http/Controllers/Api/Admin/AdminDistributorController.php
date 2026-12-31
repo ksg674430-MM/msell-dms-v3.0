@@ -43,7 +43,7 @@ class AdminDistributorController extends Controller
                     [$ctx->company_id]
                 )
                 : DB::select(
-                    "SELECT l.div_code_main AS value, CONCAT(l.div_code_main, ' - ', MIN(d.name)) AS label
+                    "SELECT l.div_code_main AS value, MIN(d.name) AS label
                        FROM dealer d
                        JOIN dealer_person_login l ON l.dealer_id = d.id
                        JOIN _role r ON r.role_id = l.role_id
