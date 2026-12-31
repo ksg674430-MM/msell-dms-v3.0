@@ -24,6 +24,8 @@ class OrderEditController extends VanReportController
             'lines.*.scheme_qty' => 'required|integer|min:0',
             'retailer_id' => ['nullable', 'regex:/^\d+$/'],
             'order_by' => ['nullable', 'regex:/^\d+$/'],
+            'driver_name' => 'nullable|string|max:255',
+            'discount' => 'nullable|numeric|min:0',
             'payment' => 'nullable|array',
             'payment.*' => 'numeric|min:0',
         ]);
@@ -48,11 +50,12 @@ class OrderEditController extends VanReportController
 
     public function updateVanLoad(Request $request, string $loadId, OrderEditService $service)
     {
-        $data = $request->validate([
-            'lines' => 'required|array|min:1',
-            'lines.*.product_id' => 'required|integer|distinct',
-            'lines.*.expected_remaining' => 'required|numeric',
-            'lines.*.change' => 'required|numeric',
+$data = $request->validate([
+            'lines' => 'nullable|array',
+            'lines.*.product_id' => 'required_with:lines|integer',
+            'lines.*.expected_remaining' => 'required_with:lines|numeric',
+            'lines.*.change' => 'required_with:lines|numeric',
+            'driver_name' => 'nullable|string|max:255',
         ]);
 
         return response()->json($service->vanLoadUpdate($this->context($request) + $data + ['load_id' => $loadId]));

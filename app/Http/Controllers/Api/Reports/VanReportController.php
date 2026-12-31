@@ -272,10 +272,26 @@ class VanReportController extends Controller
     //     return $this->ok(array_values($rows));
     // }
 
+public function vanSalesFilters(Request $request)
+    {
+        ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
+
+        $vehicles = DB::table('van')
+            ->where('status', 1)
+            ->orderBy('van_no')
+            ->get(['id', 'van_no as name']);
+
+        return $this->ok([
+            'vehicles' => $vehicles->map(fn ($v) => ['id' => (string) $v->id, 'name' => $v->name]),
+        ]);
+    }
+
     public function vanSales(Request $request)
     {
         ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
         [$from, $to] = $this->dateRange($request);
+
+        $vehicleIds = $request->input('vehicle_ids');
 
         $validVanIds = DB::table('user_sales_order_extra_details as usoe')
             ->join('user_sales_order as uso', function ($join) use ($company) {
@@ -296,6 +312,10 @@ class VanReportController extends Controller
             ->where('svo.company_id', $company)
             ->where('svo.dealer_id', $dealer)
             ->whereIn('svo.order_id', $validVanIds)
+            ->when($vehicleIds, function ($q) use ($vehicleIds) {
+                $ids = array_filter(array_map('trim', explode(',', (string) $vehicleIds)));
+                if (!empty($ids)) $q->whereIn('svo.vehicle_id', $ids);
+            })
             ->select(
                 'svo.order_id',
                 'svo.sale_date',
@@ -603,12 +623,57 @@ class VanReportController extends Controller
         ]), $rows)));
     }
 
+public function retailerWiseSalesFilters(Request $request)
+    {
+        ['dealer_id' => $dealer, 'company_id' => $company] = $this->scope($request);
+
+        $retailers = DB::table('retailer')
+            ->join('dealer_location_rate_list as l', 'l.location_id', '=', 'retailer.location_id')
+            ->where('l.dealer_id', $dealer)
+            ->where('retailer.company_id', $company)
+            ->where('retailer.retailer_status', 1)
+            ->select(DB::raw('CAST(retailer.id AS CHAR) as id'), 'retailer.name')
+            ->distinct()
+            ->orderBy('retailer.name')
+            ->get();
+
+        $skus = DB::table('catalog_product')
+            ->where('company_id', $company)
+            ->where('status', 1)
+            ->orderBy('name')
+            ->get(['id', 'name']);
+
+        $users = DB::table('person')
+            ->join('dealer_location_rate_list as l', 'l.user_id', '=', 'person.id')
+            ->join('person_login', 'person_login.person_id', '=', 'person.id')
+            ->where('l.dealer_id', $dealer)
+            ->where('person.company_id', $company)
+            ->where('person_login.person_status', 1)
+            ->select(DB::raw('CAST(person.id AS CHAR) as id'), DB::raw("CONCAT_WS(' ', person.first_name, NULLIF(person.middle_name, ''), person.last_name) as name"))
+            ->distinct()
+            ->orderBy('name')
+            ->get();
+
+        return $this->ok([
+            'retailers' => $retailers,
+            'skus' => $skus->map(fn ($p) => ['id' => (string) $p->id, 'name' => $p->name]),
+            'users' => $users,
+        ]);
+    }
+
     public function retailerWiseSales(Request $request)
     {
         ['dealer_id' => $dealer] = $this->scope($request);
         [$from, $to] = $this->dateRange($request);
 
-        $orders = $this->retailerOrders($dealer, $from, $to);
+        $filters = [
+            'retailer_ids' => $request->input('retailer_ids'),
+            'sku_ids' => $request->input('sku_ids'),
+            'order_type' => $request->input('order_type'),
+            'order_by_ids' => $request->input('order_by_ids'),
+        ];
+
+        $orders = $this->retailerOrders($dealer, $from, $to, $filters);
         if ($orders->isEmpty()) return $this->ok([]);
         $ids = $orders->pluck('order_id')->all();
 
@@ -702,6 +767,15 @@ class VanReportController extends Controller
                     'bill_no' => $billNo,
                 ];
             }
+        }
+
+        if (!empty($filters['sku_ids'])) {
+            $skuIds = array_filter(array_map('trim', explode(',', (string) $filters['sku_ids'])));
+            $rows = array_values(array_filter($rows, function ($r) use ($skuIds) {
+                // Need product_id - but rows don't have product_id in the final output... 
+                // Actually the row has product_id? Let me check. Looking at line 678: 'product_id' => (int) $d->product_id
+                return in_array((string) ($r['product_id'] ?? ''), $skuIds);
+            }));
         }
 
         return $this->ok($rows);
@@ -1725,11 +1799,18 @@ class VanReportController extends Controller
     }
     public function retailerWise(Request $request)
     {
-        ['dealer_id' => $dealer] = $this->scope($request);
+['dealer_id' => $dealer] = $this->scope($request);
         [$from, $to] = $this->dateRange($request);
 
-        $orders = $this->retailerOrders($dealer, $from, $to);
-        if ($orders->isEmpty()) return $this->ok(['products' => [], 'rows' => []]);
+        $filters = [
+            'retailer_ids' => $request->input('retailer_ids'),
+            'sku_ids' => $request->input('sku_ids'),
+            'order_type' => $request->input('order_type'),
+            'order_by_ids' => $request->input('order_by_ids'),
+        ];
+
+        $orders = $this->retailerOrders($dealer, $from, $to, $filters);
+        if ($orders->isEmpty()) return $this->ok([]);
         $ids = $orders->pluck('order_id')->all();
 
         $details = $this->orderDetails($ids);
@@ -1796,17 +1877,41 @@ class VanReportController extends Controller
         ]);
     }
 
-    private function retailerOrders(int $dealer, string $from, string $to)
+    private function retailerOrders(int $dealer, string $from, string $to, array $filters = [])
     {
-        return DB::table('user_sales_order as o')
+        $q = DB::table('user_sales_order as o')
             ->join('retailer as r', 'r.id', '=', 'o.retailer_id')
             ->leftJoin('dealer as d', 'd.id', '=', 'o.dealer_id')
             ->leftJoin('location_7 as l', 'l.id', '=', 'r.location_id')
             ->leftJoin('location_6 as l6', 'l6.id', '=', 'l.location_6_id')
             ->leftJoin('user_sales_order_extra_details as e', 'e.order_id', '=', 'o.order_id')
             ->where('o.dealer_id', $dealer)
-            ->whereBetween('o.date', [$from, $to])
-            ->orderBy('o.date')->orderBy('o.time')
+            ->whereBetween('o.date', [$from, $to]);
+
+        if (!empty($filters['retailer_ids'])) {
+            $ids = array_filter(array_map('trim', explode(',', (string) $filters['retailer_ids'])));
+            if (!empty($ids)) $q->whereIn('o.retailer_id', $ids);
+        }
+        if (!empty($filters['order_type'])) {
+            $types = array_filter(array_map('trim', explode(',', (string) $filters['order_type'])));
+            if (!empty($types)) {
+                $q->where(function ($sub) use ($types) {
+                    foreach ($types as $t) {
+                        if ($t === 'Ready Order') {
+                            $sub->orWhereNotNull('e.van_sale_order_id');
+                        } elseif ($t === 'SFA Order') {
+                            $sub->orWhereNull('e.van_sale_order_id');
+                        }
+                    }
+                });
+            }
+        }
+        if (!empty($filters['order_by_ids'])) {
+            $ids = array_filter(array_map('trim', explode(',', (string) $filters['order_by_ids'])));
+            if (!empty($ids)) $q->whereIn('o.user_id', $ids);
+        }
+
+        return $q->orderBy('o.date')->orderBy('o.time')
             ->select('o.order_id', 'o.date', 'o.user_id', 'o.image_name', 'o.remarks', 'o.discount',
                 DB::raw('CAST(o.retailer_id AS CHAR) as retailer_id'),
                 'r.name as retailer_name', 'r.contact_per_name',

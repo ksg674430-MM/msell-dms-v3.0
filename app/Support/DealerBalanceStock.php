@@ -14,7 +14,15 @@ class DealerBalanceStock
         $caseMrp = $pcsMrp ? $mrp * $perCase : $mrp;
         $pieceMrp = $pcsMrp ? $mrp : $mrp / $perCase;
         [$cases, $pcs] = self::split((int) round($qty * $perCase), $perCase);
-        $row = DB::selectOne("SELECT id FROM dealer_balance_stock WHERE dealer_id = ? AND product_id = ? AND mfg_date = ? ORDER BY id DESC LIMIT 1 FOR UPDATE", [$dealerId, $productId, $mfg]);
+
+        $row = DB::table('dealer_balance_stock')
+            ->where('dealer_id', $dealerId)
+            ->where('product_id', $productId)
+            ->orderBy('id', 'desc')
+            ->first();
+        
+        $futureDate=date('Y-m-d', strtotime('+1 year'));
+
         $values = [
             'user_id' => $dealerId,
             'mrp' => round($caseMrp, 2),
@@ -26,17 +34,21 @@ class DealerBalanceStock
             'server_date_time' => now(),
             'last_updated_at' => now(),
             'last_updated_by' => $dealerId,
+            'mfg_date' => $mfg,
+            'exp_date'=>$futureDate,
         ];
+
         if ($row) {
             DB::table('dealer_balance_stock')->where('id', $row->id)->update($values);
             return;
         }
+
+        $order_id = date('YmdHis') . substr(str_shuffle("1234567890"), 0, 2);
         DB::table('dealer_balance_stock')->insert($values + [
             'company_id' => $companyId,
-            'order_id' => now()->format('YmdHis') . $dealerId . $dealerId,
+            'order_id' => $order_id,
             'dealer_id' => $dealerId,
             'product_id' => $productId,
-            'mfg_date' => $mfg,
             'submit_date_time' => now(),
         ]);
     }

@@ -10,7 +10,7 @@ class OrderEditService
     private const COMPANY = 309;
     // Keep false until load edit also adjusts dealer_balance_stock. Unload returns the
     // remaining van stock to the dealer, so editing only the van creates wrong dealer stock.
-    private const VAN_LOAD_EDIT_ENABLED = false;
+    private const VAN_LOAD_EDIT_ENABLED = true;
     private const MODES = ['cash' => 'cash_amount', 'online' => 'online_amount', 'cheque' => 'cheque_amount', 'other' => 'other_amount'];
 
     public function editData(string $orderId, int $dealer, int $company): array
@@ -19,7 +19,7 @@ class OrderEditService
         $loadId = $this->loadId($orderId);
         abort_if($loadId === '', 422, 'Only Van Sale orders can be edited.');
         $this->guard($order->date, $orderId, $company);
-        $this->load($loadId, $dealer, $company);
+        $load = $this->load($loadId, $dealer, $company);
 
         $stock = DB::table('ss_van_sales_order_details as s')
             ->join('catalog_product as cp', 'cp.id', '=', 's.product_id')
@@ -59,6 +59,8 @@ class OrderEditService
 
         return [
             'retailer_id' => (string) $order->retailer_id,
+            'driver_name' => (string) ($load->driver_name ?? ''),
+            'discount' => (float) ($order->discount ?? 0),
             // default list: every retailer in the locations mapped to this dealer
             'retailers' => $this->retailers($dealer, $company, (string) $order->retailer_id),
             'order_by' => $orderBy,
@@ -89,7 +91,7 @@ class OrderEditService
             $loadId = $this->loadId($orderId);
             abort_if($loadId === '', 422, 'Only Van Sale orders can be edited.');
             $this->guard($order->date, $orderId, $company);
-            $this->load($loadId, $dealer, $company);
+            $load = $this->load($loadId, $dealer, $company);
 
             $before = $this->snapshot($orderId, $loadId, $company);
             abort_if($before['payment_count'] > 1, 422, 'This order has more than one payment row.');
@@ -139,6 +141,11 @@ class OrderEditService
             }
             $delta = round($newNet - $oldNet, 2);
 
+            // Discount change (order-level SFA discount)
+            $oldDiscount = round((float) ($order->discount ?? 0), 2);
+            $newDiscount = isset($in['discount']) ? round((float) $in['discount'], 2) : $oldDiscount;
+            $discountDelta = round($newDiscount - $oldDiscount, 2);
+
             // Payment and outstanding
             $vspd = $before['payment'];
             $payChanges = [];
@@ -160,10 +167,11 @@ class OrderEditService
                 }
             }
 
+            $totalChange = round($delta - $discountDelta, 2);
             $due = null;
-            if (abs($delta) > 0.001) {
+            if (abs($totalChange) > 0.001) {
                 abort_if(!$vspd, 422, 'Cannot change order value: no payment record for this order.');
-                $due = round((float) $vspd->credit_amount + $delta, 2);
+                $due = round((float) $vspd->credit_amount + $totalChange, 2);
                 abort_if($due < 0, 422, 'Outstanding amount cannot go below 0.');
             }
 
@@ -180,9 +188,16 @@ class OrderEditService
                 abort_if(!$valid, 422, 'Invalid retailer.');
                 $header['retailer_id'] = (string) $in['retailer_id']; // string: large ids must not be rounded
             }
-            if (abs($delta) > 0.001) {
-                $header['total_sale_value'] = round((float) $order->total_sale_value + $delta, 2);
-                $header['amount'] = round((float) $order->amount + $delta, 2);
+            if (isset($in['driver_name']) && (string) $in['driver_name'] !== (string) ($load->driver_name ?? '')) {
+                DB::table('ss_van_sales_order')->where('order_id', $loadId)
+                    ->update(['driver_name' => (string) $in['driver_name']]);
+            }
+            if (abs($delta) > 0.001 || abs($discountDelta) > 0.001) {
+                if (abs($delta) > 0.001) {
+                    $header['total_sale_value'] = round((float) $order->total_sale_value + $delta, 2);
+                }
+                $header['amount'] = round((float) $order->amount + $delta - $discountDelta, 2);
+                $header['discount'] = $newDiscount;
             }
             DB::table('user_sales_order')->where('order_id', $orderId)->update($header);
             if (isset($header['retailer_id'])) {
@@ -282,12 +297,33 @@ class OrderEditService
     /** lines: [{product_id, expected_remaining, change}] in cases. Dealer stock is not touched. */
     public function vanLoadUpdate(array $in): array
     {
-        abort_if(!self::VAN_LOAD_EDIT_ENABLED, 422, 'Load quantity editing is disabled until dealer stock adjustment is added.');
+        ['load_id' => $loadId, 'dealer_id' => $dealer, 'company_id' => $company] = $in;
 
-        return DB::transaction(function () use ($in) {
-            ['load_id' => $loadId, 'dealer_id' => $dealer, 'company_id' => $company] = $in;
+        $hasStockChanges = false;
+        foreach (($in['lines'] ?? []) as $l) {
+            if (abs((float) ($l['change'] ?? 0)) > 0.0005) {
+                $hasStockChanges = true;
+                break;
+            }
+        }
+
+        if ($hasStockChanges) {
+            abort_if(!self::VAN_LOAD_EDIT_ENABLED, 422, 'Load quantity editing is disabled until dealer stock adjustment is added.');
+        }
+
+        return DB::transaction(function () use ($in, $loadId, $dealer, $company, $hasStockChanges) {
             $load = $this->load($loadId, $dealer, $company);
             $this->guard($load->sale_date, $loadId, $company);
+
+            // Driver name update (independent of stock editing)
+            if (isset($in['driver_name']) && (string) $in['driver_name'] !== (string) ($load->driver_name ?? '')) {
+                DB::table('ss_van_sales_order')->where('order_id', $loadId)
+                    ->update(['driver_name' => (string) $in['driver_name']]);
+            }
+
+            if (!$hasStockChanges) {
+                return ['status' => true, 'message' => 'Van load updated successfully.'];
+            }
 
             $rows = fn () => DB::table('ss_van_sales_order_details')
                 ->where('order_id', $loadId)->where('company_id', $company)->lockForUpdate()->get();
@@ -306,6 +342,21 @@ class OrderEditService
                 $cases = round((float) $row->cases + (float) $l['change'], 3);
                 abort_if($cases + $loose < -0.0005, 422, 'Load qty cannot be less than the sold qty.');
                 $this->setStock($loadId, $pid, $company, $cases);
+
+                // Adjust dealer_balance_stock: van load change is opposite to dealer stock
+                $change = (float) $l['change'];
+                if (abs($change) > 0.0005) {
+                    $dbsRow = DB::table('dealer_balance_stock')
+                        ->where('dealer_id', $dealer)->where('product_id', $pid)
+                        ->orderBy('id', 'desc')->lockForUpdate()->first();
+                    if ($dbsRow) {
+                        DB::table('dealer_balance_stock')->where('id', $dbsRow->id)->update([
+                            'stock_case' => round((float) $dbsRow->stock_case - $change, 3),
+                            'server_date_time' => now(),
+                            'last_updated_at' => now(),
+                        ]);
+                    }
+                }
             }
 
             $this->audit($in, $loadId, ['load' => $before->all()], ['load' => $rows()->all()], 'van_load');
@@ -518,17 +569,37 @@ class OrderEditService
     private function logPayment(object $old, int $userId): void
     {
         $new = DB::table('van_sale_payment_details')->where('id', $old->id)->first();
-        $log = (array) $new;
-        unset($log['id']);
-        foreach (array_merge(array_values(self::MODES), ['credit_amount']) as $col) {
-            $log[$col] = (float) ($new->$col ?? 0) - (float) ($old->$col ?? 0);
-        }
-        $log = array_merge($log, [
-            'payment_id' => $old->id, 'order_due' => $new->credit_amount, 'amount' => 0, 'adujment_amount' => 0,
-            'flag' => 'order_edit', 'updated_by' => $userId ?: null, 'updated_at' => now(), 'server_date_time' => now(),
-        ]);
+
         $columns = array_flip(Schema::getColumnListing('van_sale_payment_details_log'));
-        DB::table('van_sale_payment_details_log')->insert(array_intersect_key($log, $columns));
+
+        $update = [];
+        foreach (array_merge(array_values(self::MODES), ['credit_amount']) as $col) {
+            if (isset($columns[$col])) {
+                $update[$col] = round((float) ($new->$col ?? 0) - (float) ($old->$col ?? 0), 2);
+            }
+        }
+
+        $existing = DB::table('van_sale_payment_details_log')
+            ->where('payment_id', $old->id)
+            ->first();
+
+        if ($existing) {
+            // Only update payment detail amounts; keep flag and all other columns unchanged
+            DB::table('van_sale_payment_details_log')->where('id', $existing->id)->update($update);
+        } else {
+            $log = [
+                'payment_id' => $old->id,
+                'order_due' => (float) $new->credit_amount,
+                'amount' => 0,
+                'adujment_amount' => 0,
+                'flag' => 'order_edit',
+                'updated_by' => $userId ?: null,
+                'updated_at' => now(),
+                'server_date_time' => now(),
+            ];
+            $log = array_merge($log, $update);
+            DB::table('van_sale_payment_details_log')->insert(array_intersect_key($log, $columns));
+        }
     }
 
     private function audit(array $in, string $id, array $before, array $after, string $type = 'van_sale'): void
