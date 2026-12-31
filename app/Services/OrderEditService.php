@@ -575,7 +575,8 @@ class OrderEditService
         $update = [];
         foreach (array_merge(array_values(self::MODES), ['credit_amount']) as $col) {
             if (isset($columns[$col])) {
-                $update[$col] = round((float) ($new->$col ?? 0) - (float) ($old->$col ?? 0), 2);
+                // $update[$col] = round((float) ($new->$col ?? 0) - (float) ($old->$col ?? 0), 2);
+                $update[$col] = round((float) ($new->$col ?? 0), 2);
             }
         }
 
