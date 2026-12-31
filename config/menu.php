@@ -280,6 +280,7 @@ return [
             ['slug' => 'apply_dgr',         'label' => 'Apply DGR Claim',             'icon' => 'fa-caret-right', 'route' => '/claims/dgr/apply'],
             ['slug' => 'claim_sfa',         'label' => 'Claim through SFA',           'icon' => 'fa-caret-right', 'route' => '/claims/sfa'],
             ['slug' => 'claim_central',     'label' => 'Claim Central Report',        'icon' => 'fa-caret-right', 'route' => '/claims/report'],
+            ['slug' => 'claim_rate_difference', 'label' => 'Rate Difference Report',  'icon' => 'fa-caret-right', 'route' => '/claims/rate-difference', 'companies' => [213]],
         ],
     ],
 

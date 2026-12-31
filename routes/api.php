@@ -802,6 +802,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::prefix('dms-claim')->group(function () {
         // Route::get('filters',            [DMSClaimReportController::class, 'dmsClaimReport']);
         Route::post('report',            [DMSClaimReportController::class, 'dmsClaim']);
+        Route::post('rate-difference',   [DMSClaimReportController::class, 'rateDifferenceReport']);
         Route::post('approval/dealer',   [DMSClaimReportController::class, 'newClaimApproval']);
         Route::post('approval/sampling', [DMSClaimReportController::class, 'newClaimApproval1']);
         Route::post('approval/challan',  [DMSClaimReportController::class, 'newClaimApproval2']);

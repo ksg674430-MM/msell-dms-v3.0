@@ -272,62 +272,7 @@ private function initAuth(Request $request): void
         }
 
         /* ---------------- RATE DIFFERENCE CLAIM ---------------- */
-        $approvalStatus3 = DB::table('dms_challan_claim_level_approval')
-            ->where('company_id', $companyId)
-            ->groupBy('id')
-            ->get();
-
-        $approvalData3 = [];
-        foreach ($approvalStatus3 as $row) {
-            $approvalData3[$row->order_id . $row->level_sequence] = $row;
-        }
-
-        $rateDiffQuery = DB::table('dms_challan_claim')
-    ->join('dms_challan_claim_details', 'dms_challan_claim_details.order_id', '=', 'dms_challan_claim.order_id')
-    ->join('dealer', 'dealer.id', '=', 'dms_challan_claim.dealer_id')
-    ->select([
-        'dms_challan_claim.dealer_id',
-        'dms_challan_claim.order_id',
-        'dealer.name as dealer_name',
-        'dealer.state_id',
-        'dealer.town_id',
-        'dealer.dealer_code',
-        DB::raw("DATE_FORMAT(dms_challan_claim.date_time, '%Y-%m-%d') as date"),
-        DB::raw("SUM(dms_challan_claim_details.claim_amount) as claim_amount"),
-    ])
-    ->where('dms_challan_claim.company_id', $companyId)
-    ->where(fn ($w) => $this->scopeDealer($w, 'dms_challan_claim.dealer_id'))
-    ->where('dealer.company_id', $companyId)
-    ->whereDate('dms_challan_claim.date_time', '>=', $fromDate)
-    ->whereDate('dms_challan_claim.date_time', '<=', $toDate)
-    ->where('dms_challan_claim.claim_status', '0')
-    ->groupBy(
-        'dms_challan_claim.order_id',
-        'dms_challan_claim.dealer_id',
-        'dealer.name',
-        'dealer.state_id',
-        'dealer.town_id',
-        'dealer.dealer_code',
-        DB::raw("DATE_FORMAT(dms_challan_claim.date_time, '%Y-%m-%d')")
-    )
-    ->get();
-        $rateDiffData = [];
-        foreach ($rateDiffQuery as $value) {
-            $out = [
-                'dealer_name'  => $value->dealer_name,
-                'date'         => date('Y-m-d', strtotime($value->date)),
-                'claim_amount' => round($value->claim_amount, 2),
-                'claim_type'   => 'Rate Difference',
-                'claim_no'     => $value->order_id,
-                'dealer_code'  => $value->dealer_code,
-                'state_id'     => $value->state_id,
-                'town_id'      => $value->town_id,
-                'order_id'     => $value->order_id,
-                'dealer_id'    => $value->order_id,
-            ];
-            $out = array_merge($out, $this->buildApprovalBlock($approvalData3, $value->order_id));
-            $rateDiffData[] = $out;
-        }
+        $rateDiffData = $this->rateDifferenceClaims($fromDate, $toDate, true);
 
         return response()->json([
             'success' => true,
@@ -342,6 +287,94 @@ private function initAuth(Request $request): void
                 'to_date'              => $toDate,
             ],
         ]);
+    }
+
+    public function rateDifferenceReport(Request $request)
+    {
+        $this->initAuth($request);
+
+        if ($this->company_id !== ChallanController::RATE_DIFFERENCE_COMPANY) {
+            return response()->json(['success' => false, 'message' => 'Rate Difference Report is not available for your company.'], 403);
+        }
+
+        [$fromDate, $toDate] = $this->resolveDateRange($request);
+        $claims = $this->rateDifferenceClaims($fromDate, $toDate, false);
+        $orderIds = array_column($claims, 'order_id');
+
+        $uploads = DB::table('dms_challan_claim')
+            ->whereIn('order_id', $orderIds)
+            ->get(['order_id', ...array_keys(ChallanController::RATE_DIFFERENCE_UPLOADS)])
+            ->keyBy('order_id');
+        $lines = DB::table('dms_challan_claim_details')->whereIn('order_id', $orderIds)->distinct()->get(['order_id', 'challan_id'])->groupBy('order_id');
+        $invoiceNos = DB::table('challan_order')->whereIntegerInRaw('id', $lines->flatten()->pluck('challan_id')->unique())->pluck('ch_no', 'id');
+
+        foreach ($claims as &$claim) {
+            $claim['invoice_nos'] = $lines->get($claim['order_id'])->map(fn ($line) => $invoiceNos->get($line->challan_id))->filter()->values();
+            foreach (array_keys(ChallanController::RATE_DIFFERENCE_UPLOADS) as $field) {
+                $name = $uploads->get($claim['order_id'])->$field;
+                $claim[$field] = $name ? url('myupload/claim/' . $name) : null;
+            }
+        }
+        unset($claim);
+
+        return response()->json([
+            'success' => true,
+            'data'    => [
+                'claims' => $claims,
+                'state'  => Location3::where('status', 1)->where('company_id', $this->company_id)->pluck('name', 'id'),
+                'town'   => Location6::where('status', 1)->where('company_id', $this->company_id)->pluck('name', 'id'),
+            ],
+        ]);
+    }
+
+    private function rateDifferenceClaims(string $fromDate, string $toDate, bool $openOnly): array
+    {
+        $claims = DB::table('dms_challan_claim')
+            ->join('dms_challan_claim_details', 'dms_challan_claim_details.order_id', '=', 'dms_challan_claim.order_id')
+            ->join('dealer', 'dealer.id', '=', 'dms_challan_claim.dealer_id')
+            ->select([
+                'dms_challan_claim.order_id',
+                'dealer.name as dealer_name',
+                'dealer.state_id',
+                'dealer.town_id',
+                'dealer.dealer_code',
+                DB::raw("DATE_FORMAT(dms_challan_claim.date_time, '%Y-%m-%d') as date"),
+                DB::raw('SUM(dms_challan_claim_details.claim_amount) as claim_amount'),
+            ])
+            ->where('dms_challan_claim.company_id', $this->company_id)
+            ->where(fn ($w) => $this->scopeDealer($w, 'dms_challan_claim.dealer_id'))
+            ->where('dealer.company_id', $this->company_id)
+            ->where('dms_challan_claim.date_time', '>=', $fromDate)
+            ->where('dms_challan_claim.date_time', '<', date('Y-m-d', strtotime("$toDate +1 day")))
+            ->when($openOnly, fn ($q) => $q->where('dms_challan_claim.claim_status', '0'))
+            ->groupBy(
+                'dms_challan_claim.order_id',
+                'dms_challan_claim.dealer_id',
+                'dealer.name',
+                'dealer.state_id',
+                'dealer.town_id',
+                'dealer.dealer_code',
+                DB::raw("DATE_FORMAT(dms_challan_claim.date_time, '%Y-%m-%d')")
+            )
+            ->get();
+
+        $approvals = [];
+        foreach (DB::table('dms_challan_claim_level_approval')->where('company_id', $this->company_id)->whereIn('order_id', $claims->pluck('order_id'))->get() as $row) {
+            $approvals[$row->order_id . $row->level_sequence] = $row;
+        }
+
+        return $claims->map(fn ($claim) => [
+            'dealer_name'  => $claim->dealer_name,
+            'date'         => $claim->date,
+            'claim_amount' => round((float) $claim->claim_amount, 2),
+            'claim_type'   => 'Rate Difference',
+            'claim_no'     => $claim->order_id,
+            'dealer_code'  => $claim->dealer_code,
+            'state_id'     => $claim->state_id,
+            'town_id'      => $claim->town_id,
+            'order_id'     => $claim->order_id,
+            'dealer_id'    => $claim->order_id,
+        ] + $this->buildApprovalBlock($approvals, $claim->order_id))->all();
     }
 
     /**

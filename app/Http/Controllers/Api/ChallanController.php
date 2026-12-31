@@ -12,9 +12,22 @@ use App\Support\GstState;
 use App\Support\RateList;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class ChallanController extends Controller
 {
+    public const RATE_DIFFERENCE_COMPANY = 213;
+
+    public const RATE_DIFFERENCE_UPLOADS = [
+        'rate_difference_working' => 'Rate Difference Working',
+        'db_claim_letter_head'    => 'DB Claim Letter Head',
+        'qty_wise_summary'        => 'Qty Wise Summary Working',
+        'other_image_1'           => 'Other Image 1',
+        'other_image_2'           => 'Other Image 2',
+        'other_image_3'           => 'Other Image 3',
+    ];
+
     /* =========================================================
      |  LIST
      |  GET /api/challans
@@ -1216,74 +1229,91 @@ public function takeActionOnProcessChallanClaim(Request $request): JsonResponse
     $dealerId  = (int) $user->dealer_id;
     $companyId = (int) ($user->company_id ?? 0);
 
-    $validated = $request->validate([
-        'checkedVals'   => ['required', 'array', 'min:1'],
-        'checkedVals.*' => ['required', 'string', 'regex:/^\d+\|\d+$/'],
+    if ($companyId !== self::RATE_DIFFERENCE_COMPANY) {
+        return response()->json(['status' => false, 'message' => 'Rate Difference Claim is not available for your company.'], 403);
+    }
+
+    $excel = ['file', 'extensions:xls,xlsx', 'max:10240'];
+    $image = ['mimes:jpg,jpeg,png,gif,bmp,webp', 'max:10240'];
+    $request->validate([
+        'invoice_ids'             => ['required', 'array', 'min:1'],
+        'invoice_ids.*'           => ['required', 'distinct', 'regex:/^\d{1,18}$/'],
+        'rate_difference_working' => ['required', ...$excel],
+        'db_claim_letter_head'    => ['required', ...$image],
+        'qty_wise_summary'        => ['required', ...$excel],
+        'other_image_1'           => ['nullable', ...$image],
+        'other_image_2'           => ['nullable', ...$image],
+        'other_image_3'           => ['nullable', ...$image],
     ], [
-        'checkedVals.required' => 'Tick the box next to the amount in the Claim Amt. column to create a Rate Difference claim.',
-    ]);
+        'invoice_ids.required' => 'Tick at least one invoice in the # column to fill a Rate Difference Claim.',
+        'extensions'           => 'The :attribute must be an Excel file (.xls or .xlsx).',
+    ], self::RATE_DIFFERENCE_UPLOADS);
 
-    $details = [];
-    $loopData = [];
-    foreach (array_unique($validated['checkedVals']) as $val) {
-        [$chId, $productId] = array_map('intval', explode('|', $val));
+    $ids     = array_map('intval', array_values($request->input('invoice_ids')));
+    $now     = now('Asia/Kolkata');
+    $orderId = $dealerId . $now->format('YmdHis') . mt_rand(1000, 9999);
+    $moved   = [];
 
-        $lines = DB::select(
-            "SELECT cod.qty, cod.product_rate, cod.old_rate
-               FROM challan_order_details cod
-               JOIN challan_order co ON co.id = cod.ch_id
-              WHERE cod.ch_id = ? AND cod.product_id = ? AND co.ch_dealer_id = ?
-                AND NOT EXISTS (SELECT 1 FROM dms_challan_claim_details d WHERE d.challan_id = cod.ch_id AND d.product_id = cod.product_id)",
-            [$chId, $productId, $dealerId]
-        );
-
-        foreach ($lines as $line) {
-            $qty   = (float) $line->qty;
-            $rate  = (float) $line->product_rate;
-            $old   = (float) $line->old_rate;
-            $claim = round($old * $qty - $rate * $qty, 2);
-            if ($claim <= 0) continue;
-            $details[] = [
-                'challan_id'    => $chId,
-                'product_id'    => $productId,
-                'challan_rate'  => $rate,
-                'challan_qty'   => $qty,
-                'purchase_rate' => $old,
-                'claim_amount'  => $claim,
-            ];
-            $loopData[$val] = true;
-        }
-    }
-
-    if (!$details) {
-        return response()->json(['status' => false, 'message' => 'The selected items have no Rate Difference left to claim.'], 422);
-    }
-
-    $orderId  = $dealerId . date('YmdHis') . mt_rand(1000, 9999);
-
-    DB::beginTransaction();
     try {
-        DB::table('dms_challan_claim')->insert([
-            'order_id'        => $orderId,
-            'company_id'      => $companyId,
-            'dealer_id'       => $dealerId,
-            'date_time'       => now()->format('Y-m-d H:i:s'),
-            'credit_note_pdf' => '',
-            'credit_note_no'  => '',
-        ]);
-        DB::table('dms_challan_claim_details')->insert(array_map(fn ($d) => ['order_id' => $orderId] + $d, $details));
-        DB::commit();
+        DB::transaction(function () use ($request, $ids, $dealerId, $companyId, $now, $orderId, &$moved) {
+            $invoices = DB::table('challan_order')
+                ->whereIntegerInRaw('id', $ids)
+                ->where('ch_dealer_id', $dealerId)
+                ->lockForUpdate()
+                ->pluck('ch_no', 'id');
+            abort_if($invoices->count() !== count($ids), 404, 'Invoice not found.');
 
-        return response()->json([
-            'status'    => true,
-            'message'   => 'Rate Difference claim ' . $orderId . ' created. You can see it in Claim Central Report.',
-            'order_id'  => $orderId,
-            'loop_data' => array_keys($loopData),
-        ]);
+            $claimed = DB::table('dms_challan_claim_details')->whereIn('challan_id', array_map('strval', $ids))->distinct()->pluck('challan_id');
+            abort_if($claimed->isNotEmpty(), 422, 'Rate Difference Claim is already filled for ' . $invoices->only($claimed->all())->implode(', ') . '. Untick it to continue.');
+
+            $details = DB::table('challan_order_details')
+                ->whereIntegerInRaw('ch_id', $ids)
+                ->orderBy('id')
+                ->get(['ch_id', 'product_id', 'qty', 'product_rate', 'old_rate'])
+                ->map(fn ($line) => [
+                    'order_id'      => $orderId,
+                    'challan_id'    => $line->ch_id,
+                    'product_id'    => $line->product_id,
+                    'challan_rate'  => (float) $line->product_rate,
+                    'challan_qty'   => (float) $line->qty,
+                    'purchase_rate' => (float) $line->old_rate,
+                    'claim_amount'  => max(0, round((float) $line->old_rate * (float) $line->qty - (float) $line->product_rate * (float) $line->qty, 2)),
+                ]);
+            abort_if($details->unique('challan_id')->count() !== count($ids), 422, 'An invoice without items cannot be claimed.');
+
+            $uploads = [];
+            foreach (array_keys(self::RATE_DIFFERENCE_UPLOADS) as $field) {
+                if (!$request->hasFile($field)) continue;
+                $file = $request->file($field);
+                $extension = in_array($field, ['rate_difference_working', 'qty_wise_summary'], true) ? strtolower($file->getClientOriginalExtension()) : $file->extension();
+                $name = "ratedifference_{$field}_" . $now->format('YmdHis') . '_' . Str::uuid() . '.' . $extension;
+                $file->move(public_path('myupload/claim'), $name);
+                $moved[] = public_path('myupload/claim/' . $name);
+                $uploads[$field] = $name;
+            }
+
+            DB::table('dms_challan_claim')->insert($uploads + [
+                'order_id'        => $orderId,
+                'company_id'      => $companyId,
+                'dealer_id'       => $dealerId,
+                'date_time'       => $now->format('Y-m-d H:i:s'),
+                'credit_note_pdf' => '',
+                'credit_note_no'  => '',
+            ]);
+            DB::table('dms_challan_claim_details')->insert($details->all());
+        });
+    } catch (HttpExceptionInterface $e) {
+        throw $e;
     } catch (\Throwable $e) {
-        DB::rollBack();
+        foreach ($moved as $path) @unlink($path);
         report($e);
-        return response()->json(['status' => false, 'message' => 'Could not process the claim.'], 500);
+        return response()->json(['status' => false, 'message' => 'Could not submit the Rate Difference Claim.'], 500);
     }
+
+    return response()->json([
+        'status'   => true,
+        'message'  => 'Rate Difference Claim ' . $orderId . ' submitted for ' . count($ids) . ' invoice(s). You can see it in Claim Central Report and Rate Difference Report.',
+        'order_id' => $orderId,
+    ]);
 }
 }
