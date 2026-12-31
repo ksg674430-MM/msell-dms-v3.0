@@ -1302,7 +1302,6 @@ class DmsClaimOrderApiController extends Controller
         $divCode = $ctx->dealer_erp_div_code ?? '0';
 
         $imageDyn       = DB::table('image_mast')->where('img_locn', 'Order')->where('company_id', $ctx->company_id)->get();
-        $divCodeMaster  = DB::table('_div_code_master')->where('status', 1)->pluck('name', 'id');
 
         $catalogProducts = DB::table('catalog_product')
             ->select(DB::raw("CONCAT(name,' (',itemcode,')') AS ITEM_NAME"))
@@ -1338,7 +1337,6 @@ class DmsClaimOrderApiController extends Controller
                 'data_get'                   => $dataGet,
                 'image_dyn'                  => $imageDyn,
                 'dealer_array'               => $dealerArray,
-                'div_code_master'            => $divCodeMaster,
                 'auth_id'                    => $ctx->dealer_id,
                 'role_id_cus'                => $ctx->role_id,
                 'quantity_type'              => $ctx->quantity_type,

@@ -671,7 +671,7 @@ Route::middleware('auth:sanctum')->prefix('quick-orders')->group(function () {
 // ============================================================
 // SCHEME API  (new)
 // ============================================================
-Route::middleware('auth:sanctum')->prefix('scheme')->group(function () {
+Route::middleware(['auth:sanctum', 'legacy.only'])->prefix('scheme')->group(function () {
 
     Route::get   ('/index',                [SchemeController::class, 'index']);
     Route::get   ('/create-data',          [SchemeController::class, 'createData']);
@@ -850,7 +850,7 @@ Route::middleware('auth:sanctum')->prefix('quick-order')->group(function () {
 });
 
 use App\Http\Controllers\Api\CreditDebitNoteController;
-Route::middleware('auth:sanctum')->group(function () {
+Route::middleware(['auth:sanctum', 'legacy.only'])->group(function () {
     Route::get   ('/credit-debit-notes',       [CreditDebitNoteController::class, 'index']);
     Route::delete('/credit-debit-notes/{id}',  [CreditDebitNoteController::class, 'destroy']);
 });

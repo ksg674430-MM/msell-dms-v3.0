@@ -9,6 +9,7 @@ use App\Exceptions\InsufficientStockException;
 use App\Services\InvoiceService;
 use App\Services\StockService;
 use App\Support\GstState;
+use App\Support\RateList;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 
@@ -336,6 +337,7 @@ class ChallanController extends Controller
             $normalizedItems = [];
             $subTotal = 0.0;
             $sameState = GstState::same($companyId, (int) $user->state_id, $retailerId);
+            $claimRates = RateList::claimRates($user, array_values(array_unique(array_map('intval', array_column($items, 'product_id')))));
             foreach ($items as $it) {
                 $productId = (int)   $it['product_id'];
 
@@ -432,7 +434,7 @@ class ChallanController extends Controller
                          cd, cd_type, cd_amt,
                          spl_disc_type, spl_disc_val, spl_disc_amt, cash_amt,
                          dis_type, dis_amt, dis_percent,
-                         taxable_amt, remain_amount, sale_order_id, sync_status)
+                         taxable_amt, remain_amount, sale_order_id, sync_status, old_rate)
                      VALUES
                         (?, ?, ?, 0,
                          ?, ?, ?, ?, ?, ?,
@@ -440,7 +442,7 @@ class ChallanController extends Controller
                          ?, ?, ?,
                          0, 0, ?, ?,
                          ?, ?, ?,
-                         ?, ?, '', 1)",
+                         ?, ?, '', 1, ?)",
                     [
                         $chId, $l['productId'], $l['hsn'],
                         $l['batchNo'], $l['mfgDate'], $l['tax'], $l['vatAmt'],
@@ -450,6 +452,7 @@ class ChallanController extends Controller
                         $l['splDiscAmt'], $l['cashAmt'],
                         $l['disType'], $l['disAmt'], $l['disPct'],
                         $l['amount'], $l['amount'],
+                        $claimRates[$l['productId']] ?? 0,
                     ]
                 );
 
@@ -1217,7 +1220,7 @@ public function takeActionOnProcessChallanClaim(Request $request): JsonResponse
         'checkedVals'   => ['required', 'array', 'min:1'],
         'checkedVals.*' => ['required', 'string', 'regex:/^\d+\|\d+$/'],
     ], [
-        'checkedVals.required' => 'Select Check Box First!!',
+        'checkedVals.required' => 'Tick the box next to the amount in the Claim Amt. column to create a Rate Difference claim.',
     ]);
 
     $details = [];
@@ -1253,7 +1256,7 @@ public function takeActionOnProcessChallanClaim(Request $request): JsonResponse
     }
 
     if (!$details) {
-        return response()->json(['status' => false, 'message' => 'Selected items have no pending claim.'], 422);
+        return response()->json(['status' => false, 'message' => 'The selected items have no Rate Difference left to claim.'], 422);
     }
 
     $orderId  = $dealerId . date('YmdHis') . mt_rand(1000, 9999);
@@ -1273,7 +1276,7 @@ public function takeActionOnProcessChallanClaim(Request $request): JsonResponse
 
         return response()->json([
             'status'    => true,
-            'message'   => 'Done!',
+            'message'   => 'Rate Difference claim ' . $orderId . ' created. You can see it in Claim Central Report.',
             'order_id'  => $orderId,
             'loop_data' => array_keys($loopData),
         ]);

@@ -42,17 +42,7 @@ class AdminDistributorController extends Controller
                       ORDER BY m.name",
                     [$ctx->company_id]
                 )
-                : DB::select(
-                    "SELECT l.div_code_main AS value, MIN(d.name) AS label
-                       FROM dealer d
-                       JOIN dealer_person_login l ON l.dealer_id = d.id
-                       JOIN _role r ON r.role_id = l.role_id
-                      WHERE d.company_id = ? AND d.dealer_status = 1 AND r.rolename IN ('DEPO', 'Depo')
-                        AND COALESCE(l.div_code_main, '') <> ''
-                      GROUP BY l.div_code_main
-                      ORDER BY l.div_code_main",
-                    [$ctx->company_id]
-                ),
+                : $this->csaOptions($ctx),
             'territories'  => DB::select(
                 "SELECT id AS value, name AS label FROM location_4 WHERE company_id = ? AND status = 1 ORDER BY name",
                 [$ctx->company_id]
@@ -88,14 +78,14 @@ class AdminDistributorController extends Controller
         }
         if ($depots) {
             $in = implode(',', array_fill(0, count($depots), '?'));
-            $byLogin = "d.id IN (SELECT dealer_id FROM dealer_person_login WHERE div_code_main IN ($in))";
             array_push($bind, ...$depots);
             if ($ctx->erp) {
+                $byLogin = "d.id IN (SELECT dealer_id FROM dealer_person_login WHERE div_code_main IN ($in))";
                 $where[] = "($byLogin OR (d.id NOT IN (SELECT dealer_id FROM dealer_person_login WHERE dealer_id IS NOT NULL AND div_code_main <> '')
                                          AND d.dealer_code IN (SELECT ACC_CODE FROM ACC_MAST WHERE DIV_CODE IN ($in))))";
                 array_push($bind, ...$depots);
             } else {
-                $where[] = $byLogin;
+                $where[] = "d.csa_id IN ($in)";
             }
         }
         if ($territories) {
@@ -169,7 +159,7 @@ class AdminDistributorController extends Controller
 
         foreach ($rows as $r) {
             $l = $logins[$r->id] ?? null;
-            $r->div_code = ($l->div_code_main ?? '') !== '' ? $l->div_code_main : (string) ($accDiv[$r->dealer_code] ?? '');
+            if ($ctx->erp) $r->div_code = ($l->div_code_main ?? '') !== '' ? $l->div_code_main : (string) ($accDiv[$r->dealer_code] ?? '');
             $r->username = $l->uname ?? '';
             $r->last_login = $l->lastlogout ?? null;
             $r->territory = $townTerritory[(int) $r->town_id] ?? ($territoryNames[$r->id] ?? '');
@@ -225,7 +215,7 @@ class AdminDistributorController extends Controller
 
         return response()->json([
             'status'     => true,
-            'csa'        => DB::select("SELECT c_id AS value, csa_name AS label FROM csa WHERE company_id = ? AND active_status = 1 ORDER BY csa_name", [$ctx->company_id]),
+            'csa'        => $this->csaOptions($ctx),
             'div_codes'  => $ctx->erp ? DB::select("SELECT name AS value, name AS label FROM _div_code_master WHERE status = 1 ORDER BY name") : [],
             'secondary_div_codes' => $ctx->erp ? DB::select("SELECT DISTINCT sec_name AS value, sec_name AS label FROM _div_code_master WHERE sec_name <> '' ORDER BY sec_name") : [],
             'roles'      => $this->roles($ctx),
@@ -559,6 +549,11 @@ class AdminDistributorController extends Controller
             'dealer_id' => $dealerId,
             'message'   => $creating ? 'Distributor created successfully.' : 'Distributor updated successfully.',
         ], $creating ? 201 : 200);
+    }
+
+    private function csaOptions(object $ctx): array
+    {
+        return DB::select("SELECT c_id AS value, csa_name AS label FROM csa WHERE company_id = ? AND active_status = 1 ORDER BY csa_name", [$ctx->company_id]);
     }
 
     private function roles(object $ctx): array

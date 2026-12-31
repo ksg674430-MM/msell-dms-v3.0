@@ -40,6 +40,10 @@ class InvoiceService
             return 'Claim exists for this invoice.';
         }
 
+        if (DB::selectOne("SELECT 1 AS x FROM dms_challan_claim_details WHERE challan_id = ? LIMIT 1", [(string) $inv->id])) {
+            return 'A Rate Difference claim exists for this invoice.';
+        }
+
         return null;
     }
 

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Http\Controllers\Api\Concerns\RequiresAdmin;
 use App\Http\Controllers\Controller;
 use App\Support\LegacySchemeOptions;
 use App\Support\RateList;
@@ -17,13 +18,14 @@ use Illuminate\Support\Facades\Auth;
 
 class QuickOrderController extends Controller
 {
+    use RequiresAdmin;
+
     /* ============================================================
      |  COMPANY DISPATCH
      |    company_id === 405  -> legacy (session/ERP-style) path
      |    otherwise           -> current  (Sanctum/catalog) path
      * ============================================================ */
     private const LEGACY_COMPANY_ID     = 405;
-    private const LEGACY_ERP_COMPANY_ID = 1;
 
     private function isLegacy(array $ctx): bool
     {
@@ -284,15 +286,27 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
         return $allowed ? $requested : null;
     }
 
-    private function canAccessOrder(array $ctx, $order): bool
+    private function canAccessOrder(Request $request, array $ctx, $order): bool
     {
+        if ($order && $admin = $this->admin($request)) return (int) $order->company_id === $admin->company_id;
         if (!$order || (int) $order->company_id !== (int) $ctx['company_id']) return false;
         $role_id = (int) $ctx['role_id'];
         if ($role_id === 1 || (int) $order->dealer_id === (int) $ctx['dealer_id'] || (int) ($order->created_person_id ?? 0) === (int) $ctx['dealer_id']) return true;
-        if (in_array($role_id, [37, 823], true)) {
-            return (string) $order->sale_div_code === (string) $this->resolveDivCode($ctx['dealer_id'], $ctx['dealer_code']);
+        return DB::table('demand_order')->leftJoin('dealer as dl', 'dl.id', '=', 'demand_order.dealer_id')->where('demand_order.id', $order->id)
+            ->where(fn ($q) => $this->orDepotOrders($q->whereRaw('0 = 1'), $ctx))->exists();
+    }
+
+    private function orDepotOrders($q, array $ctx): void
+    {
+        if (!in_array((int) $ctx['role_id'], [37, 823], true)) return;
+        $csa = (int) ($ctx['user']->csa_id ?? 0);
+        $code = $this->dealerDivCode($ctx['dealer_id']);
+        if ($csa > 0) $q->orWhere('dl.csa_id', $csa);
+        if ($code !== '') {
+            $q->orWhere(fn ($w) => $w->where('demand_order.sale_div_code', $code)->when($csa > 0, fn ($u) => $u->whereNotExists(
+                fn ($e) => $e->select(DB::raw(1))->from('csa')->whereColumn('csa.c_id', 'dl.csa_id')->whereColumn('csa.company_id', 'demand_order.company_id')
+            )));
         }
-        return false;
     }
 
 
@@ -466,13 +480,9 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
         return round($gross - ($gross * $percent / 100), 2);
     }
 
-    private function resolveDivCode($dealer_id, $dealer_code)
+    private function dealerDivCode($dealerId): string
     {
-        $div_code_entry = DB::table('dealer')->where('id', $dealer_id)->first();
-        $deiv_code_login = DB::table('dealer_person_login')->where('dealer_id', $dealer_id)->first();
-        if ($dealer_code === '00001') return $div_code_entry->DIV_CODE ?? 'JH';
-        $else = $deiv_code_login->div_code_main ?? '0';
-        return $div_code_entry->DIV_CODE ?? $else;
+        return (string) DB::table('dealer_person_login')->where('dealer_id', $dealerId)->value('div_code_main');
     }
 
     /* ============================================================
@@ -506,7 +516,6 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
             DB::raw('SUM(demand_order_details.quantity) as total_qty'),
             DB::raw('ROUND(SUM(demand_order_details.total_rs * COALESCE(cp.gst_percent, 0) / 100), 2) as tax_value'),
         ];
-        $div_code = $this->resolveDivCode($dealer_id, $dealer_code);
 
         $baseQ = DB::table('demand_order')
             ->join('demand_order_details', 'demand_order_details.order_id', '=', 'demand_order.order_id')
@@ -524,50 +533,25 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
             });
         }
 
-        if (in_array($role_id, [37, 823], true)) {
-            if ($dealer_id == 1170) {
-                $records = (clone $baseQ)->select('demand_order.*', 'demand_order.id as order_id', 'demand_order.order_id as porder_id', DB::raw("(SUM((total_rs-t1_rate-atd_rate)+atd_rate)) as total_value"))->addSelect($extra)->where('demand_order.dealer_id', $dealer_id)->orderBy('demand_order.order_date', 'DESC')->get()->toArray();
-            } else {
-                $records = (clone $baseQ)->select('demand_order.*', 'demand_order.id as order_id', 'demand_order.order_id as porder_id', 'dealer.*', DB::raw("(SUM((total_rs-t1_rate-atd_rate)+atd_rate)) as total_value"))->addSelect($extra)->join('dealer', 'dealer.id', '=', 'demand_order.dealer_id')->where('sale_div_code', $div_code)->orderBy('demand_order.order_date', 'DESC')->get()->toArray();
-            }
+        $isAdmin = $role_id == 1 || $this->admin($request);
+        if ($isAdmin) {
+            if (!empty($request->distributor)) $baseQ->whereIn('demand_order.dealer_id', (array) $request->distributor);
         } else {
-            $records = (clone $baseQ)->select('demand_order.*', 'demand_order.id as order_id', 'demand_order.order_id as porder_id', DB::raw("(SUM((total_rs-t1_rate-atd_rate)+atd_rate)) as total_value"))->addSelect($extra)->where(fn ($q) => $q->where('demand_order.dealer_id', $dealer_id)->orWhere('demand_order.created_person_id', $dealer_id))->orderBy('demand_order.order_date', 'DESC')->get()->toArray();
+            $baseQ->where(function ($q) use ($dealer_id, $ctx) {
+                $q->where('demand_order.dealer_id', $dealer_id)->orWhere('demand_order.created_person_id', $dealer_id);
+                $this->orDepotOrders($q, $ctx);
+            });
         }
 
-        if ($dealer_id != 1170 && $role_id == 37) {
-            $depoQ = DB::table('demand_order')->join('demand_order_details', 'demand_order_details.order_id', '=', 'demand_order.order_id')->leftJoin('catalog_product as cp', 'cp.id', '=', 'demand_order_details.product_id')->leftJoin('dealer as dl', 'dl.id', '=', 'demand_order.dealer_id')->where('demand_order.company_id', $company_id)->whereDate('demand_order.order_date', '>=', $from_date)->whereDate('demand_order.order_date', '<=', $to_date)->groupBy('demand_order.id');
-            if (!empty($order_no)) {
-                $depoQ->where(function ($q) use ($order_no) {
-                    $q->where('demand_order.order_id', 'LIKE', "%{$order_no}%")->when(Schema::hasColumn('demand_order', 'erp_order_no'), fn ($w) => $w->orWhere('demand_order.erp_order_no', 'LIKE', "%{$order_no}%"));
-                });
-            }
-            $records_depo = $depoQ->select('demand_order.*', 'demand_order.id as order_id', 'demand_order.order_id as porder_id', 'dealer.*', DB::raw("(SUM((total_rs-t1_rate-atd_rate)+atd_rate)) as total_value"))->addSelect($extra)->join('dealer', 'dealer.id', '=', 'demand_order.dealer_id')->where('dealer_id', $dealer_id)->orderBy('demand_order.order_date', 'DESC')->get()->toArray();
-            $records = array_merge($records_depo, $records);
-        }
+        $records = $baseQ->select('demand_order.*', 'demand_order.id as order_id', 'demand_order.order_id as porder_id', DB::raw("(SUM((total_rs-t1_rate-atd_rate)+atd_rate)) as total_value"))->addSelect($extra)->orderBy('demand_order.order_date', 'DESC')->get()->each(function ($r) { unset($r->sale_div_code, $r->entity_code); })->toArray();
 
         $erp_order_no = DB::table('purchase_order')->where('dealer_id', $dealer_id)->get()->groupBy('order_id');
-        $depo_filter = [];
-        $dealer_name = [];
-
-        if ($role_id == 1) {
-            $adminQ = DB::table('demand_order')->join('demand_order_details', 'demand_order_details.order_id', '=', 'demand_order.order_id')->leftJoin('catalog_product as cp', 'cp.id', '=', 'demand_order_details.product_id')->leftJoin('dealer as dl', 'dl.id', '=', 'demand_order.dealer_id')->whereDate('demand_order.order_date', '>=', $from_date)->whereDate('demand_order.order_date', '<=', $to_date)->groupBy('demand_order.id');
-            $adminQ->select('demand_order.*', 'demand_order.id as order_id', 'demand_order.order_id as porder_id', 'dealer.*', DB::raw("(SUM((total_rs-t1_rate-atd_rate)+atd_rate)) as total_value"))->addSelect($extra)->join('dealer', 'dealer.id', '=', 'demand_order.dealer_id')->where('demand_order.company_id', $company_id);
-            if (!empty($order_no)) {
-                $adminQ->where(function ($q) use ($order_no) {
-                    $q->where('demand_order.order_id', 'LIKE', "%{$order_no}%")->when(Schema::hasColumn('demand_order', 'erp_order_no'), fn ($w) => $w->orWhere('demand_order.erp_order_no', 'LIKE', "%{$order_no}%"));
-                });
-            }
-            if (!empty($request->depo_filter)) $adminQ->whereIn('demand_order.sale_div_code', (array) $request->depo_filter);
-            if (!empty($request->distributor)) $adminQ->whereIn('demand_order.dealer_id', (array) $request->distributor);
-            $records = $adminQ->get()->toArray();
-            $depo_filter = DB::table('dealer')->join('dealer_person_login', 'dealer_person_login.dealer_id', '=', 'dealer.id')->where('dealer_status', 1)->where('role_id', 37)->where('dealer.company_id', $company_id)->pluck(DB::raw("CONCAT(dealer_code,' - ',name) as dealer_name"), 'div_code_main');
-            $dealer_name = DB::table('dealer')->where('dealer_status', 1)->where('company_id', $company_id)->pluck(DB::raw("CONCAT(dealer_code,' - ',name) as name"), 'id');
-        }
+        $dealer_name = $isAdmin ? DB::table('dealer')->where('dealer_status', 1)->where('company_id', $company_id)->pluck(DB::raw("CONCAT(dealer_code,' - ',name) as name"), 'id') : [];
 
         return response()->json([
             'status' => true,
             'message' => 'Order list fetched',
-            'data' => compact('records', 'erp_order_no', 'depo_filter', 'dealer_name') + [
+            'data' => compact('records', 'erp_order_no', 'dealer_name') + [
                 'role_id' => $role_id, 'dealer_id' => $dealer_id, 'company_id' => $company_id, 'dealer_code' => $dealer_code, 'from_date' => $from_date, 'to_date' => $to_date,
             ],
         ]);
@@ -592,7 +576,6 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
 
         $dealer = DB::table('dealer')->where('id', $dealer_id)->first();
         $image_dyn = DB::table('image_mast')->where('img_locn', 'Order')->where('company_id', $company_id)->get();
-        $div_code_master = DB::table('_div_code_master')->where('status', '1')->pluck('name', 'id');
 
         $record_product_id = DB::table('demand_order_cart')->join('demand_order_details_cart', 'demand_order_details_cart.order_id', '=', 'demand_order_cart.order_id')->where('demand_order_cart.dealer_id', $dealer_id)->groupBy('demand_order_details_cart.product_id')->pluck('product_id')->toArray();
 
@@ -617,7 +600,7 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
             'status' => true,
             'message' => 'Create data fetched',
             'data' => [
-                'dealer_id' => $dealer_id, 'company_id' => $company_id, 'role_id' => $role_id, 'csa_id' => $csa_id, 'dealer_code' => $dealer_code, 'div_code' => $div_code, 'div_code_master' => $div_code_master, 'image_dyn' => $image_dyn, 'catalog_product_details' => $catalog_product_details, 'converstion_unit_item_code' => $converstion_unit_item_code, 'sale_value_cart' => $cart_details->sale_vale ?? '0', 'count_prod_cart' => $cart_details->count ?? '0', 'dealer_array' => $dealer_array, 'checkSuper' => $checkSuper, 'currMonthOrder' => $currMonthOrder, 'quantity_type' => $selectCsa->order_quantity_type ?? 0,
+                'dealer_id' => $dealer_id, 'company_id' => $company_id, 'role_id' => $role_id, 'csa_id' => $csa_id, 'dealer_code' => $dealer_code, 'div_code' => $div_code, 'image_dyn' => $image_dyn, 'catalog_product_details' => $catalog_product_details, 'converstion_unit_item_code' => $converstion_unit_item_code, 'sale_value_cart' => $cart_details->sale_vale ?? '0', 'count_prod_cart' => $cart_details->count ?? '0', 'dealer_array' => $dealer_array, 'checkSuper' => $checkSuper, 'currMonthOrder' => $currMonthOrder, 'quantity_type' => $selectCsa->order_quantity_type ?? 0,
             ],
         ]);
     }
@@ -663,16 +646,14 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
             }
 
             if ($role_id == 37) {
-                $depo_dealer_status = 'DO'; $sale_div_code = $request->sale_div_code ?: 'JH';
+                $depo_dealer_status = 'DO';
             } elseif ($role_id == 1) {
                 DB::rollBack();
                 return response()->json(['status' => false, 'message' => 'Admin cannot place order here'], 403);
             } else {
                 $depo_dealer_status = 'SO';
-                $row = DB::table('dealer_person_login')->select('div_code_main as DIV_CODE')->where('dealer_id', $dealer_id_cus)->first();
-                if (empty($row->DIV_CODE)) $row = DB::table('dealer')->where('id', $dealer_id_cus)->first();
-                $sale_div_code = $row->DIV_CODE ?? 'JH';
             }
+            $sale_div_code = $this->dealerDivCode($dealer_id_cus);
 
             $order_id = $this->newOrderId($auth_id);
             $check = DB::table('demand_order_cart')->where('dealer_id', $dealer_id_cus)->first();
@@ -827,7 +808,7 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
 
         DB::table('demand_order_details')->insert($lines);
         DB::table('purchase_order_details')->insert(array_map(fn($l) => ['id' => $order_id, 'order_id' => $order_id, 'product_id' => $l['product_id'], 'mrp' => $l['mrp'], 'rate' => $l['rate'], 'quantity' => $l['quantity'], 'scheme_qty' => 0, 'cases' => 0, 'pcs' => 0, 'pr_rate' => 0, 'company_id' => $company_id], $lines));
-        DB::table('demand_order')->insert(['order_id' => $order_id, 'dealer_id' => $dealer_id_cus, 'company_id' => $company_id, 'created_date' => $orderDate . ' ' . date('H:i:s'), 'order_date' => $orderDate, 'created_person_id' => $ctx['dealer_id'], 'date_time' => $orderDate . ' ' . date('H:i:s'), 'sale_div_code' => 'JH', 'csa_id' => $ctx['csa_id'], 'order_remark' => '', 'total_value' => array_sum(array_column($lines, 'total_rs')), 'vr_no_define' => '']);
+        DB::table('demand_order')->insert(['order_id' => $order_id, 'dealer_id' => $dealer_id_cus, 'company_id' => $company_id, 'created_date' => $orderDate . ' ' . date('H:i:s'), 'order_date' => $orderDate, 'created_person_id' => $ctx['dealer_id'], 'date_time' => $orderDate . ' ' . date('H:i:s'), 'sale_div_code' => $this->dealerDivCode($dealer_id_cus), 'csa_id' => $ctx['csa_id'], 'order_remark' => '', 'total_value' => array_sum(array_column($lines, 'total_rs')), 'vr_no_define' => '']);
         DB::table('purchase_order')->insert(['id' => $order_id, 'order_id' => $order_id, 'dealer_id' => $dealer_id_cus, 'created_date' => $orderDate . ' ' . date('H:i:s'), 'created_person_id' => $ctx['dealer_id'], 'sale_date' => $orderDate, 'order_date' => $orderDate, 'receive_date' => null, 'date_time' => $orderDate . ' ' . date('H:i:s'), 'company_id' => $company_id, 'vehicle_id' => 11, 'dms_manual_order_status' => 0, 'dms_order_reason_id' => 2, 'd_palnt_id' => 0, 'dms_order_confirm_remaks' => 'NA']);
 
         DB::commit();
@@ -916,7 +897,7 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
         ]);
 
         $dealer_id = $head->dealer_id;
-        $sale_div  = $head->sale_div_code ?? '';
+        $sale_div  = $this->dealerDivCode($dealer_id);
 
         // ============================================================
         // [STORE_FINAL] 5. Role -> vr_status decision
@@ -1320,11 +1301,11 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
             return $this->legacyEdit($request, $ctx, $id);
         }
 
-        $company_id = $ctx['company_id'];
         try { $uid = Crypt::decryptString($id); } catch (\Throwable $e) { $uid = (int) $id; }
 
         $order = DB::table('demand_order')->where('id', $uid)->first();
-        if (!$this->canAccessOrder($ctx, $order)) return response()->json(['status' => false, 'message' => 'Order not found'], 404);
+        if (!$this->canAccessOrder($request, $ctx, $order)) return response()->json(['status' => false, 'message' => 'Order not found'], 404);
+        $company_id = (int) $order->company_id;
 
         $converstion_unit_item_code = DB::table('catalog_product')->where('company_id', $company_id)->groupBy('id')->pluck('quantity_per_case', 'id');
         $head = DB::table('dealer')->where('id', $order->dealer_id)->first();
@@ -1664,7 +1645,7 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
 
         $dealerId = (int) $ctx['dealer_id'];
         $domainUrl = (string) DB::table('company')->where('id', $ctx['company_id'])->value('domain_url');
-        $banners = DB::table('image_mast')->where('img_locn', 'Dashboard')->where('company_id', $ctx['company_id'])->orderBy('id', 'DESC')->pluck('img')->map(fn($img) => ['url' => "https://baidyanathjhansi.msell.in/public/baidyanath_images/{$img}", 'video' => strtolower(pathinfo($img, PATHINFO_EXTENSION)) === 'mp4']);
+        $banners = $domainUrl === '' ? [] : DB::table('image_mast')->where('img_locn', 'Dashboard')->where('company_id', $ctx['company_id'])->orderBy('id', 'DESC')->pluck('img')->map(fn($img) => ['url' => "https://{$domainUrl}/public/baidyanath_images/{$img}", 'video' => strtolower(pathinfo($img, PATHINFO_EXTENSION)) === 'mp4']);
         $entries = DB::table('dealer_ledger_busy_details')->where('dealer_id', $dealerId)->orderBy('trans_date')->orderBy('id')->get(['trans_date', 'vocuher_number', 'vocuher_type', 'narration', 'amount', 'op_bal']);
         $opening = round((float) $entries->whereNull('trans_date')->sum('op_bal'), 2);
         $rows = $entries->whereNotNull('trans_date')->values()->map(fn($r) => ['date' => $r->trans_date, 'voucher_no' => $r->vocuher_number, 'vch_type' => $r->vocuher_type, 'account' => $r->narration, 'amount' => (float) $r->amount]);
@@ -1743,7 +1724,7 @@ private function legacyCommonDiscount(int $dealerId, string $productId, float $t
         }
         return DB::table('dealer_person_login')
             ->where('is_split_entity_enabled', 1)
-            ->whereIn('dealer_id', DB::table('dealer')->where('dealer_code', $code)->select('id'))
+            ->whereIn('dealer_id', DB::table('dealer')->where('company_id', self::LEGACY_COMPANY_ID)->where('dealer_code', $code)->select('id'))
             ->exists();
     }
 
@@ -1882,7 +1863,7 @@ private function legacyCartPayload(int $dealer_id): array
         $dealer_id   = (int) $ctx['dealer_id'];
         $role_id     = (int) $ctx['role_id'];
         $dealer_code = (string) $ctx['dealer_code'];
-        $erp_company_id = self::LEGACY_ERP_COMPANY_ID;
+        $erp_company_id = self::LEGACY_COMPANY_ID;
 
         if (empty($request->date_range_picker)) {
             $from_date = date('Y-m') . '-01'; $to_date = date('Y-m-d');
@@ -1906,7 +1887,7 @@ private function legacyCartPayload(int $dealer_id): array
             if ($dealer_id === 1170) {
                 $records = $recordsQ->select('demand_order.*', 'demand_order.id as order_id', DB::raw("(SUM((total_rs-t1_rate-atd_rate)+atd_rate)) as total_value"))->where('demand_order.dealer_id', $dealer_id)->orderBy('demand_order.order_date', 'DESC')->get()->toArray();
             } else {
-                $records = $recordsQ->select('demand_order.*', 'demand_order.id as order_id', 'ACC_MAST.*', 'demand_order.id', DB::raw("(SUM((total_rs-t1_rate-atd_rate)+atd_rate)) as total_value"))->join('dealer', 'dealer.id', '=', 'demand_order.dealer_id')->join('ACC_MAST', 'ACC_MAST.ACC_CODE', '=', 'dealer.dealer_code')->where('sale_div_code', $div_code)->orderBy('demand_order.order_date', 'DESC')->get()->toArray();
+                $records = $recordsQ->select('demand_order.*', 'demand_order.id as order_id', 'ACC_MAST.*', 'demand_order.id', DB::raw("(SUM((total_rs-t1_rate-atd_rate)+atd_rate)) as total_value"))->join('dealer', 'dealer.id', '=', 'demand_order.dealer_id')->join('ACC_MAST', 'ACC_MAST.ACC_CODE', '=', 'dealer.dealer_code')->where('dealer.company_id', self::LEGACY_COMPANY_ID)->where('sale_div_code', $div_code)->orderBy('demand_order.order_date', 'DESC')->get()->toArray();
             }
         } else {
             $records = $recordsQ->select('demand_order.*', 'demand_order.id as order_id', DB::raw("(SUM((total_rs-t1_rate-atd_rate)+atd_rate)) as total_value"))->where('demand_order.dealer_id', $dealer_id)->orderBy('demand_order.order_date', 'DESC')->get()->toArray();
@@ -1932,11 +1913,12 @@ private function legacyCartPayload(int $dealer_id): array
                     $q->where('demand_order.order_id', 'LIKE', '%' . $order_no . '%')->orWhere('erp_order_no', 'LIKE', '%' . $order_no . '%');
                 });
             }
+            $adminQ->where('dealer.company_id', self::LEGACY_COMPANY_ID);
             if (!empty($request->depo_filter)) $adminQ->whereIn('demand_order.sale_div_code', (array) $request->depo_filter);
             if (!empty($request->distributor)) $adminQ->whereIn('demand_order.dealer_id', (array) $request->distributor);
             $records = $adminQ->get()->toArray();
-            $depo_filter = DB::table('dealer')->join('dealer_person_login', 'dealer_person_login.dealer_id', '=', 'dealer.id')->where('dealer_status', 1)->where('role_id', 37)->pluck(DB::raw("CONCAT(dealer_code,' - ',name) as dealer_name"), 'div_code_main');
-            $dealer_name = DB::table('dealer')->where('dealer_status', 1)->pluck(DB::raw("CONCAT(dealer_code,' - ',name) as name"), 'id');
+            $depo_filter = DB::table('dealer')->join('dealer_person_login', 'dealer_person_login.dealer_id', '=', 'dealer.id')->where('dealer_status', 1)->where('dealer.company_id', self::LEGACY_COMPANY_ID)->where('role_id', 37)->pluck(DB::raw("CONCAT(dealer_code,' - ',name) as dealer_name"), 'div_code_main');
+            $dealer_name = DB::table('dealer')->where('dealer_status', 1)->where('company_id', self::LEGACY_COMPANY_ID)->pluck(DB::raw("CONCAT(dealer_code,' - ',name) as name"), 'id');
         }
 
         $erp_order_no = DB::table('purchase_order')->where('dealer_id', $dealer_id)->get()->groupBy('order_id');
@@ -1946,7 +1928,7 @@ private function legacyCartPayload(int $dealer_id): array
 
     private function legacyCreateData(Request $request, array $ctx)
     {
-        $dealer_id = (int) $ctx['dealer_id']; $dealer_code = (string) $ctx['dealer_code']; $role_id = (int) $ctx['role_id']; $csa_id = (int) $ctx['csa_id']; $erp_company = self::LEGACY_ERP_COMPANY_ID;
+        $dealer_id = (int) $ctx['dealer_id']; $dealer_code = (string) $ctx['dealer_code']; $role_id = (int) $ctx['role_id']; $csa_id = (int) $ctx['csa_id']; $erp_company = self::LEGACY_COMPANY_ID;
         $acc = DB::table('ACC_MAST')->where('ACC_CODE', $dealer_code)->first(); $login = DB::table('dealer_person_login')->where('dealer_id', $dealer_id)->first();
 
         if ($dealer_code === '00001') {
@@ -2010,7 +1992,7 @@ private function legacyStore(Request $request, array $ctx)
     $dealer_id   = (int) $ctx['dealer_id'];
     $role_id     = (int) $ctx['role_id'];
     $csa_id      = (int) $ctx['csa_id'];
-    $erp_company = self::LEGACY_ERP_COMPANY_ID;
+    $erp_company = self::LEGACY_COMPANY_ID;
     $fail        = fn (string $message, int $code = 422) => response()->json(['status' => false, 'message' => $message], $code);
 
     if ($role_id === 1) {
@@ -2205,7 +2187,7 @@ private function legacyCartLineValues(int $dealerId, string $itemCode, array $pr
     $role_id     = (int) $ctx['role_id'];
     $auth_id     = $this->legacyAuthId($ctx);
     $csa_id      = (int) $ctx['csa_id'];
-    $erp_company = self::LEGACY_ERP_COMPANY_ID;
+    $erp_company = self::LEGACY_COMPANY_ID;
 
     $order_id_for_use = $request->order_id_for_use;
     $curr_date        = date('Y-m-d');
@@ -2387,7 +2369,7 @@ private function legacyCartLineValues(int $dealerId, string $itemCode, array $pr
     {
         try { $uid = Crypt::decryptString($id); } catch (\Throwable $e) { $uid = (int) $id; }
         $dealer_id = (int) $ctx['dealer_id']; $dealer_code = (string) $ctx['dealer_code'];
-        $order_details = DB::table('demand_order')->join('dealer', 'dealer.id', '=', 'demand_order.dealer_id')->select('dealer.*', 'demand_order.order_remark as order_remark', 'demand_order.entity_code as order_entity_code')->where('demand_order.id', $uid)->first();
+        $order_details = DB::table('demand_order')->join('dealer', 'dealer.id', '=', 'demand_order.dealer_id')->select('dealer.*', 'demand_order.order_remark as order_remark', 'demand_order.entity_code as order_entity_code')->where('dealer.company_id', self::LEGACY_COMPANY_ID)->where('demand_order.id', $uid)->first();
         if (!$order_details) return response()->json(['status' => false, 'message' => 'Order not found'], 404);
 
         $dealer_details = DB::table('ACC_MAST')->where('ACC_CODE', $order_details->dealer_code)->first(); $div_code_entry = DB::table('ACC_MAST')->where('ACC_CODE', $dealer_code)->first();
@@ -2690,7 +2672,7 @@ private function itemProdCode(string $itemCode): array
    public function otc(Request $request, string $mktgCatg = 'OTC')
 {
     $ctx = $this->context($request);
-    if (!$this->isLegacy($ctx) && !$request->has('force_legacy')) {
+    if (!$this->isLegacy($ctx)) {
         return response()->json(['status' => false, 'message' => 'Report only available for legacy company (405).'], 403);
     }
 
@@ -2824,7 +2806,7 @@ private function itemProdCode(string $itemCode): array
  public function legacyCurrentStatus(Request $request)
 {
     $ctx = $this->context($request);
-    if (!$this->isLegacy($ctx) && !$request->has('force_legacy')) {
+    if (!$this->isLegacy($ctx)) {
         return response()->json([
             'status'  => false,
             'message' => 'Report only available for legacy company (405).',
@@ -3045,7 +3027,7 @@ public function otc1(Request $request)    { return $this->otc($request, 'OTC'); 
 
         $div_code = $this->legacyHistoryDivCode((int) $ctx['dealer_id'], (string) $ctx['dealer_code']);
         $ids = fn (string $key) => array_values(array_filter(array_map('intval', (array) $request->input($key, [])), fn ($v) => $v > 0));
-        $scope = fn (array $ids, int $status) => DB::table('demand_order')->whereIn('id', $ids)->where('sale_div_code', $div_code)->where('dealer_id', '<>', (int) $ctx['dealer_id'])->where('send_order_erp_status', $status);
+        $scope = fn (array $ids, int $status) => DB::table('demand_order')->whereIn('id', $ids)->whereIn('dealer_id', DB::table('dealer')->where('company_id', self::LEGACY_COMPANY_ID)->select('id'))->where('sale_div_code', $div_code)->where('dealer_id', '<>', (int) $ctx['dealer_id'])->where('send_order_erp_status', $status);
         $now = date('Y-m-d H:i:s');
         $mirror = Schema::hasColumn('demand_order', 'send_order_erp_status_cuurent');
         $values = fn (int $status) => ['send_order_erp_status' => $status, 'send_order_erp_date_time' => $now] + ($mirror ? ['send_order_erp_status_cuurent' => $status] : []);

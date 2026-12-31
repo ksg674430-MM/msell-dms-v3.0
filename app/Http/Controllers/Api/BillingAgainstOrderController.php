@@ -396,9 +396,9 @@ class BillingAgainstOrderController extends Controller
 
     private function buyerScope(array $ctx): string
     {
-        return $ctx['super']
+        return 'o.company_id <> 405 AND ' . ($ctx['super']
             ? 'EXISTS (SELECT 1 FROM dealer_person_login l WHERE l.dealer_id = d.id AND l.csa_id <> 0)'
-            : 'd.csa_id = ?';
+            : 'd.csa_id = ?');
     }
 
     private function buyerBindings(array $ctx): array

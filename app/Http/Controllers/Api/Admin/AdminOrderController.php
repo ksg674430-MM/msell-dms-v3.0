@@ -33,7 +33,8 @@ class AdminOrderController extends Controller
         }
         $depots = array_values(array_filter(array_map('strval', (array) $request->query('depots', [])), fn ($v) => $v !== ''));
         if ($depots) {
-            $where[] = 'o.sale_div_code IN (' . implode(',', array_fill(0, count($depots), '?')) . ')';
+            $in = implode(',', array_fill(0, count($depots), '?'));
+            $where[] = $ctx->erp ? "o.sale_div_code IN ($in)" : "o.dealer_id IN (SELECT id FROM dealer WHERE csa_id IN ($in))";
             array_push($bind, ...$depots);
         }
         $dealers = array_values(array_filter(array_map('intval', (array) $request->query('distributor_ids', [])), fn ($v) => $v > 0));
