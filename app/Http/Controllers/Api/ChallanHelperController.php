@@ -129,9 +129,7 @@ class ChallanHelperController extends Controller
     $sgst = $igst / 2;
 
     // ---- Rate column decide karo (role + qty type) ----
-    $rateColumn = $this->pickRateColumn($roleName, $qtyType, $companyId);
-    $rateRow = RateList::forDealer($dealerId, $companyId)->row($productId);
-    $listRate = (float) ($rateRow->{$rateColumn} ?? 0);
+    $rate = RateList::forDealer($dealerId, $companyId)->invoiceRates([$productId => $igst], $roleName, $qtyType)[$productId];
 
     $rows = DB::select(
         "SELECT s.id, s.batch_no, s.mrp, s.qty, s.remaining, s.mfg, s.expire
@@ -149,13 +147,6 @@ class ChallanHelperController extends Controller
 
     foreach ($rows as $s) {
         $mrp = (float) $s->mrp;
-
-        // Rate ko GST-inclusive se GST-exclusive me convert (agar company 213/215)
-        $rate = $listRate;
-        if (in_array($companyId, [213, 215], true) && $igst > 0) {
-            $beforeGst = round($rate - ($rate * (100 / (100 + $igst))), 3);
-            $rate = round($rate - $beforeGst, 2);
-        }
 
         $stock[] = [
             'id'          => (int) $s->id,
@@ -195,33 +186,5 @@ class ChallanHelperController extends Controller
             'qty_per_case'   => (int) $product->quantity_per_case,
         ],
     ]);
-}
-
-/**
- * Old ajax ke hisaab se rate column chuno.
- */
-private function pickRateColumn(string $roleName, string $qtyType, int $companyId): string
-{
-    // quantity_type: '0' = pcs, '1' = case
-    $pcs = $qtyType === '0';
-
-    if ($companyId === 40 || $companyId === 215) {
-        if ($roleName === 'DISTRIBUTOR') return 'retailer_pcs_rate';
-        if ($roleName === 'DEPO')        return 'dealer_rate';
-        return 'ss_pcs_rate';
-    }
-
-    if (!in_array($companyId, [206, 243, 213], true)) {
-        return 'retailer_pcs_rate';
-    }
-
-    if ($roleName === 'DISTRIBUTOR') {
-        return $pcs ? 'retailer_pcs_rate' : 'retailer_rate';
-    }
-    if ($roleName === 'DEPO') {
-        return $pcs ? 'dealer_pcs_rate' : 'dealer_rate';
-    }
-    // fallback (Super Admin / others)
-    return $pcs ? 'ss_pcs_rate' : 'ss_case_rate';
 }
 }

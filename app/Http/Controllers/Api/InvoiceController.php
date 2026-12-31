@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use App\Services\InvoiceService;
 use App\Services\StockService;
 use App\Support\GstState;
+use App\Support\RateList;
 use Illuminate\Support\Facades\DB;
 use SimpleSoftwareIO\QrCode\Facades\QrCode;
 
@@ -372,6 +373,7 @@ class InvoiceController extends Controller
                 ];
             }
 
+            $claimRates   = $buyerId ? [] : RateList::claimRates($user, array_values(array_unique(array_map('intval', array_column($validated['items'], 'product_id')))));
             $lines        = [];
             $totalTaxable = 0.0;
             $totalVat     = 0.0;
@@ -455,7 +457,7 @@ class InvoiceController extends Controller
                     'user_id'       => (int) ($validated['user_id'] ?? $invoice->ch_user_id),
                     'order_id'      => $orderOf[(int) $row['product_id']] ?? $defaultOrder,
                     'sync_status'   => 1,
-                    'old_rate'      => $oldMap[$key]['old_rate'] ?? null,
+                    'old_rate'      => isset($oldMap[$key]) ? $oldMap[$key]['old_rate'] : ($claimRates[(int) $row['product_id']] ?? null),
                 ];
 
                 $totalTaxable += $taxable;

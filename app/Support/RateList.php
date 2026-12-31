@@ -38,6 +38,58 @@ class RateList
         return $found->union($this->pick($this->query('product_rate_list', $productIds)->whereNotIn('prl.product_id', $found->keys())));
     }
 
+    public function invoiceRates(array $gstByProduct, string $roleName, string $qtyType): array
+    {
+        $column = $this->invoiceColumn($roleName, $qtyType);
+        $rows = $this->rows(array_keys($gstByProduct));
+        $rates = [];
+        foreach ($gstByProduct as $productId => $gst) {
+            $rate = (float) ($rows->get($productId)->{$column} ?? 0);
+            if (in_array($this->companyId, [213, 215], true) && $gst > 0) {
+                $beforeGst = round($rate - ($rate * (100 / (100 + $gst))), 3);
+                $rate = round($rate - $beforeGst, 2);
+            }
+            $rates[$productId] = $rate;
+        }
+
+        return $rates;
+    }
+
+    public static function claimRates(object $user, array $productIds): array
+    {
+        $companyId = (int) $user->company_id;
+        $roleName = (string) $user->rolename;
+        if ($companyId !== 213 || $roleName !== 'DISTRIBUTOR' || !$productIds) {
+            return [];
+        }
+        $gst = DB::table('catalog_product')->whereIn('id', $productIds)->pluck('gst_percent', 'id')->map(fn ($g) => (float) $g)->all();
+
+        return self::forDealer((int) $user->dealer_id, $companyId)->invoiceRates($gst, $roleName, (string) ($user->quantity_type ?? '1'));
+    }
+
+    private function invoiceColumn(string $roleName, string $qtyType): string
+    {
+        $pcs = $qtyType === '0';
+
+        if ($this->companyId === 40 || $this->companyId === 215) {
+            if ($roleName === 'DISTRIBUTOR') return 'retailer_pcs_rate';
+            if ($roleName === 'DEPO') return 'dealer_rate';
+            return 'ss_pcs_rate';
+        }
+
+        if (!in_array($this->companyId, [206, 243, 213], true)) {
+            return 'retailer_pcs_rate';
+        }
+
+        if ($roleName === 'DISTRIBUTOR') {
+            return $pcs ? 'retailer_pcs_rate' : 'retailer_rate';
+        }
+        if ($roleName === 'DEPO') {
+            return $pcs ? 'dealer_pcs_rate' : 'dealer_rate';
+        }
+        return $pcs ? 'ss_pcs_rate' : 'ss_case_rate';
+    }
+
     private function query(string $table, array $productIds)
     {
         $query = DB::table("{$table} as prl")

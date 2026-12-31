@@ -293,7 +293,7 @@ private function initAuth(Request $request): void
         'dealer.town_id',
         'dealer.dealer_code',
         DB::raw("DATE_FORMAT(dms_challan_claim.date_time, '%Y-%m-%d') as date"),
-        DB::raw("SUM(challan_rate * challan_qty) as claim_amount"),
+        DB::raw("SUM(dms_challan_claim_details.claim_amount) as claim_amount"),
     ])
     ->where('dms_challan_claim.company_id', $companyId)
     ->where(fn ($w) => $this->scopeDealer($w, 'dms_challan_claim.dealer_id'))
